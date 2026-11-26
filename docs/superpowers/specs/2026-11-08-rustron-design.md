@@ -102,7 +102,7 @@ Fixes go upstream to Servo/SpiderMonkey where they will be accepted. Where they 
 
 - A **`rustron` CLI** replaces electron-builder. It reads the app's existing electron-builder config (`electron-builder.yml`/`.json` or the `build` key in `package.json`), so apps don't rewrite their packaging config.
 - It produces **AppImage** on Linux and **NSIS** installers on Windows, plus the `latest.yml` / `latest-linux.yml` files electron-updater reads, so the existing GitHub Releases update flow keeps working. Updating from an Electron build to a Rustron build of the same app must work through the normal updater.
-- **Windows signing** uses Azure Artifact Signing (account `darkharasho-signing`, profile `public-trust`, publisher `Michael Stephens`), as the apps do today. See `~/.claude/templates/windows-signing/README.md`; HML is the reference.
+- **Windows signing** uses Azure Artifact Signing (account `darkharasho-signing`, profile `public-trust`), as the apps do today. See `~/.claude/templates/windows-signing/README.md`; HML is the reference.
 - **electron-vite stays** for development. `rustron dev` (or equivalent) runs the electron-vite dev server output on Rustron, with hot reload in the renderer.
 - Engine choice is one config line per app, e.g. `rustron.engine: servo | cef`.
 

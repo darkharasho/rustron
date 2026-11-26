@@ -43,7 +43,7 @@
 ### Task 1: Workspace and the `app://` resolver
 
 **Files:**
-- Create: `Cargo.toml` (workspace, members `crates/*`), `rust-toolchain.toml`, `.gitignore` (`target/`, `bench/fixtures/`, `results/`), `LICENSE` (MIT, "Michael Stephens"), `README.md` (one paragraph: what Rustron is, link to spec, "pre-alpha")
+- Create: `Cargo.toml` (workspace, members `crates/*`), `rust-toolchain.toml`, `.gitignore` (`target/`, `bench/fixtures/`, `results/`), `LICENSE` (MIT, "darkharasho"), `README.md` (one paragraph: what Rustron is, link to spec, "pre-alpha")
 - Create: `crates/rustron-host/Cargo.toml`, `crates/rustron-host/src/lib.rs`, `crates/rustron-host/src/app_protocol.rs`
 - Test: `crates/rustron-host/tests/app_protocol.rs`, fixture folder `crates/rustron-host/tests/fixtures/app/` containing `index.html`, `assets/app.js`, `My Mods/café.png` (any small PNG), `assets/font.woff2` (any bytes)
 
