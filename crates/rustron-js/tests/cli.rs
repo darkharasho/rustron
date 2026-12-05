@@ -46,3 +46,19 @@ fn eval_needs_an_argument() {
     assert_eq!(out.status.code(), Some(9));
     assert!(String::from_utf8_lossy(&out.stderr).contains("-e requires an argument"));
 }
+
+#[test]
+fn unreadable_entry_prints_the_real_error() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let out = rustron_node(&[dir]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stderr.contains("Cannot find module"), "stderr: {stderr}");
+    // Linux reads a directory as EISDIR; Windows refuses to open it.
+    if cfg!(unix) {
+        assert!(
+            stderr.contains("Error: EISDIR: illegal operation on a directory, read"),
+            "stderr: {stderr}"
+        );
+    }
+}

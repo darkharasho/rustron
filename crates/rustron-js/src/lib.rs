@@ -54,9 +54,12 @@ impl Runtime {
         let (kind, filename, source) = match entry {
             MainEntry::File(path) => {
                 let path = resolve(&self.cwd, &path);
-                let Ok(bytes) = std::fs::read(&path) else {
-                    eprintln!("Error: Cannot find module '{}'", path.display());
-                    return Ok(1);
+                let bytes = match read_entry(&path) {
+                    Ok(bytes) => bytes,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        return Ok(1);
+                    }
                 };
                 let source = String::from_utf8_lossy(&bytes);
                 let source = source
@@ -85,6 +88,38 @@ impl Runtime {
             }
         }
     }
+}
+
+/// The entry script's bytes, or the message to print: Node's `Cannot find module` when it does not
+/// exist, else the system error as Node formats it (`Error: EISDIR: ..., read`).
+fn read_entry(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("Error: Cannot find module '{}'", path.display())
+        } else {
+            system_error(&OpError::from_io(&e, "open", Some(path)))
+        }
+    })?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| system_error(&OpError::from_io(&e, "read", None)))?;
+    Ok(bytes)
+}
+
+/// `Error: CODE: description, syscall 'path'`, as `internal/errors.js` builds it.
+fn system_error(err: &OpError) -> String {
+    let mut message = format!(
+        "Error: {}: {}, {}",
+        err.code.as_deref().unwrap_or("UNKNOWN"),
+        err.message,
+        err.syscall.as_deref().unwrap_or("")
+    );
+    if let Some(path) = &err.path {
+        message.push_str(&format!(" '{path}'"));
+    }
+    message
 }
 
 fn source_of(path: &str) -> &'static str {
