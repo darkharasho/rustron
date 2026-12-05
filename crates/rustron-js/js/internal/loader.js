@@ -675,6 +675,23 @@ const facades = new Map();
 // File path -> what require() of that ES module returns.
 const requiredESM = new Map();
 
+// The paths of ES modules whose graph is being loaded or linked. require() of one is a cycle.
+const inProgress = new Set();
+// One list per graph load on the stack: the paths it compiled, which it clears when it ends.
+const loads = [];
+
+// Runs `fn`, a graph load; the modules it compiles are in progress until it returns.
+function withLoad(fn) {
+  const compiled = [];
+  loads.push(compiled);
+  try {
+    return fn();
+  } finally {
+    loads.pop();
+    for (const path of compiled) inProgress.delete(path);
+  }
+}
+
 function compileESM(path) {
   let record = esmRecords.get(path);
   if (record) return record;
@@ -682,7 +699,18 @@ function compileESM(path) {
   record = ops.compileModule(stripBOM(readFile(path)), url);
   recordInfo.set(record, { url, path });
   esmRecords.set(path, record);
+  inProgress.add(path);
+  if (loads.length) loads[loads.length - 1].push(path);
   return record;
+}
+
+// A root module (the main one, or one require()d): compiled, loaded and linked.
+function linkESM(path) {
+  return withLoad(() => {
+    const record = compileESM(path);
+    ops.moduleLink(record);
+    return record;
+  });
 }
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -692,6 +720,10 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 function facade(key, url, exports, named) {
   let record = facades.get(key);
   if (record) return record;
+  // A CommonJS module still loading (in a cycle) gets a facade of its exports so far, which is
+  // not kept: the next import sees the finished exports.
+  const loading = Module._cache[key];
+  const keep = !(loading && !loading.loaded);
   const names =
     named && exports !== null && (typeof exports === 'object' || typeof exports === 'function')
       ? ObjectKeys(exports).filter((name) => IDENTIFIER.test(name) && name !== 'default')
@@ -703,12 +735,22 @@ function facade(key, url, exports, named) {
   });
   record = ops.compileModule(source, url);
   recordInfo.set(record, { url, path: null, exports });
-  facades.set(key, record);
+  if (keep) facades.set(key, record);
   return record;
 }
 
 // The engine's load hook: the module record for `import specifier` in the script `referrer`.
-function importModule(specifier, referrer) {
+// For import() (`dynamic`), the record's graph is loaded here too.
+function importModule(specifier, referrer, dynamic) {
+  if (!dynamic) return importRecord(specifier, referrer);
+  return withLoad(() => {
+    const record = importRecord(specifier, referrer);
+    ops.moduleLoad(record);
+    return record;
+  });
+}
+
+function importRecord(specifier, referrer) {
   const parentPath = referrerPath(referrer);
   const { kind, path } = resolve(specifier, parentPath, 'import');
   switch (kind) {
@@ -751,6 +793,23 @@ function importMeta(record, meta) {
   meta.url = info.url;
 }
 
+function requireCycleError(path, parent) {
+  const from = parent && parent.filename ? parent.filename : 'unknown';
+  return codedError(
+    Error,
+    'ERR_REQUIRE_CYCLE_MODULE',
+    `Cannot require() ES Module ${path} in a cycle. (from ${from}) A cycle involving require(esm) is not ` +
+      'allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of ' +
+      'the dependency in the graph lazily loaded.',
+  );
+}
+
+// What SpiderMonkey throws when asked to link or evaluate a module that is evaluating (its own
+// code, or code it runs, require()s it). SpiderMonkey has no public way to ask a module's status.
+function isEvaluatingError(err) {
+  return err instanceof InternalError && /unexpected status: Evaluating$/.test(err.message);
+}
+
 function requireAsyncError(path, parent) {
   const stack = requireStack(parent);
   let message =
@@ -767,9 +826,17 @@ function requireAsyncError(path, parent) {
 // replaces it.
 function requireESM(path, parent) {
   if (requiredESM.has(path)) return requiredESM.get(path);
-  const record = compileESM(path);
-  ops.moduleLink(record);
-  const promise = ops.moduleEvaluate(record);
+  // Loading or linking (an import of it led here), or evaluating (its code, or code it runs,
+  // require()s it).
+  if (inProgress.has(path)) throw requireCycleError(path, parent);
+  let record;
+  let promise;
+  try {
+    record = linkESM(path);
+    promise = ops.moduleEvaluate(record);
+  } catch (err) {
+    throw isEvaluatingError(err) ? requireCycleError(path, parent) : err;
+  }
   const state = ops.promiseState(promise);
   if (state !== 'fulfilled') {
     // Already reported here; keep the rejection from also being fatal.
@@ -809,9 +876,7 @@ function runMain(filename) {
   }
   const { kind, path } = resolved;
   if (kind === 'esm') {
-    const record = compileESM(path);
-    ops.moduleLink(record);
-    ops.moduleEvaluate(record);
+    ops.moduleEvaluate(linkESM(path));
     return;
   }
   const module = new Module('.', null);

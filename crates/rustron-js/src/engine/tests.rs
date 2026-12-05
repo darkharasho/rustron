@@ -282,8 +282,9 @@ fn modules_load_link_and_evaluate() {
         return records.get(name);
       };
       return {
-        importModule: (specifier, referrer) => {
+        importModule: (specifier, referrer, dynamic) => {
           globalThis.referrers = [...(globalThis.referrers || []), referrer];
+          if (dynamic) ops.moduleLoad(record(specifier));
           return record(specifier);
         },
         importMeta(module, meta) {

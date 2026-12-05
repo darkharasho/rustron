@@ -2,18 +2,20 @@
 //!
 //! SpiderMonkey 153 has one load hook (`JS::SetModuleLoadHook`, the spec's
 //! HostLoadImportedModule) for static imports and `import()`; it replaces the older resolve and
-//! dynamic-import hooks. The hook asks the bootstrap hook `importModule(specifier, referrer)` for
-//! the module record and finishes the load at once: loading is synchronous, as in Node.
+//! dynamic-import hooks. The hook asks the bootstrap hook
+//! `importModule(specifier, referrer, dynamic)` for the module record and finishes the load at
+//! once: loading is synchronous, as in Node.
 //!
 //! - Static imports: `moduleLink(module)` loads the graph (`LoadRequestedModules`, which calls the
 //!   hook for every import), then links it (`ModuleLink`).
-//! - `import()`: the hook loads the graph of the imported module itself, and SpiderMonkey links
-//!   and evaluates it in a promise job.
+//! - `import()` (`dynamic` true): `importModule` must load the record's graph itself
+//!   (`moduleLoad(module)`), as SpiderMonkey goes straight on to link and evaluate it in a
+//!   promise job.
 //! - `import.meta` is filled by the bootstrap hook `importMeta(module, meta)`
 //!   (`JS::SetModuleMetadataHook`).
 //!
 //! The primitives on `ops`: `compileModule(source, filename)`,
-//! `compileJsonModule(source, filename)`, `moduleLink(module)`, `moduleEvaluate(module)` (the
+//! `compileJsonModule(source, filename)`, `moduleLoad(module)`, `moduleLink(module)`, `moduleEvaluate(module)` (the
 //! evaluation promise, from `ModuleEvaluate`), `moduleNamespace(module)`, and
 //! `promiseState(promise)` / `promiseResult(promise)` to see synchronously whether evaluation
 //! finished.
@@ -32,7 +34,7 @@ use mozjs::jsapi::{
     LoadRequestedModules, ModuleEvaluate, ModuleLink, PromiseState, SetModuleLoadHook,
     SetModuleMetadataHook, Value, JSPROP_ENUMERATE,
 };
-use mozjs::jsval::{NullValue, ObjectValue, StringValue, UndefinedValue};
+use mozjs::jsval::{BooleanValue, NullValue, ObjectValue, StringValue, UndefinedValue};
 use mozjs::rooted;
 use mozjs::rust::{get_object_class, transform_u16_to_source_text, CompileOptionsWrapper};
 
@@ -44,6 +46,7 @@ use crate::ops::OpValue;
 pub(super) const NATIVES: &[(&str, NativeFn)] = &[
     ("compileModule", compile_module),
     ("compileJsonModule", compile_json_module),
+    ("moduleLoad", module_load),
     ("moduleLink", module_link),
     ("moduleEvaluate", module_evaluate),
     ("moduleNamespace", module_namespace),
@@ -228,6 +231,22 @@ unsafe extern "C" fn graph_failed(
     )
 }
 
+/// `moduleLoad(module)`: loads the module's graph.
+unsafe extern "C" fn module_load(raw: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
+    let args = CallArgs::from_vp(vp, argc);
+    guarded(raw, "moduleLoad", || {
+        let Some(module) = module_arg(raw, &args, "moduleLoad") else {
+            return false;
+        };
+        rooted!(in(raw) let module = module);
+        if !load_graph(raw, module.handle().into()) {
+            return false;
+        }
+        args.rval().set(UndefinedValue());
+        true
+    })
+}
+
 /// `moduleLink(module)`: loads the module's graph, then links it.
 unsafe extern "C" fn module_link(raw: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
@@ -331,10 +350,10 @@ unsafe fn call_hook(
     ) && JS_CallFunctionValue(raw, hooks.handle().into(), hook.handle().into(), args, rval)
 }
 
-/// HostLoadImportedModule: `importModule(specifier, referrerFilename | null)` gives the module
-/// record. For `import()` (the payload is its promise) the record's graph is loaded here too, as
-/// SpiderMonkey goes straight on to link and evaluate it. Returning `false` with an exception
-/// pending fails the import with it.
+/// HostLoadImportedModule: `importModule(specifier, referrerFilename | null, dynamic)` gives the
+/// module record. `dynamic` is true for `import()` (the payload is its promise); `importModule`
+/// then loads the record's graph too. Returning `false` with an exception pending fails the
+/// import with it.
 unsafe extern "C" fn load_hook(
     raw: *mut RawJSContext,
     referrer: Handle<*mut JSScript>,
@@ -368,9 +387,12 @@ unsafe extern "C" fn load_hook(
                 return false;
             }
         }
-        rooted!(in(raw) let args = mozjs::gc::ValueArray::<2>::new([
+        rooted!(in(raw) let payload_obj = (*payload.ptr).to_object());
+        let dynamic = IsPromiseObject(payload_obj.handle().into());
+        rooted!(in(raw) let args = mozjs::gc::ValueArray::<3>::new([
             StringValue(&*specifier.get()),
             filename.get(),
+            BooleanValue(dynamic),
         ]));
         rooted!(in(raw) let mut result = UndefinedValue());
         if !call_hook(
@@ -386,11 +408,6 @@ unsafe extern "C" fn load_hook(
             return false;
         }
         rooted!(in(raw) let module = result.get().to_object());
-        rooted!(in(raw) let payload_obj = (*payload.ptr).to_object());
-        if IsPromiseObject(payload_obj.handle().into()) && !load_graph(raw, module.handle().into())
-        {
-            return false;
-        }
         FinishLoadingImportedModule(
             raw,
             referrer,
