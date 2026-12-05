@@ -19,16 +19,12 @@ test-buffer-alloc.js                                                           c
 test-buffer-arraybuffer.js                                                     bug: Buffer.from argument checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
 test-buffer-backing-arraybuffer.js                                             internals
 test-buffer-bytelength.js                                                      common: invalidArgTypeHelper
-test-buffer-compare-offset.js                                                  bug: buf.compare range checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE)
-test-buffer-compare.js                                                         bug: Buffer.compare argument checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
 test-buffer-concat.js                                                          common: invalidArgTypeHelper
 test-buffer-constants.js                                                       engine: SpiderMonkey's string-length RangeError message differs from V8's
 test-buffer-constructor-deprecation-error.js                                   common: expectWarning
 test-buffer-constructor-node-modules-paths.js                                  out of scope: rustron-node -p (print) CLI option
 test-buffer-constructor-node-modules.js                                        common: child_process
 test-buffer-constructor-outside-node-modules.js                                common: expectWarning
-test-buffer-copy.js                                                            bug: buf.copy argument checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
-test-buffer-equals.js                                                          bug: buf.equals argument checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
 test-buffer-fill.js                                                            internals
 test-buffer-from.js                                                            common: invalidArgTypeHelper
 test-buffer-generic-methods.js                                                 out of scope: Buffer.prototype asciiSlice/latin1Write and the other internal slice/write methods
@@ -37,16 +33,11 @@ test-buffer-indexof.js                                                         c
 test-buffer-isascii.js                                                         out of scope: buffer.isAscii
 test-buffer-isutf8-isascii-fast.js                                             internals
 test-buffer-isutf8.js                                                          out of scope: buffer.isUtf8
-test-buffer-new.js                                                             bug: Buffer constructor argument checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
-test-buffer-no-negative-allocation.js                                          bug: Buffer.alloc size checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE)
-test-buffer-over-max-length.js                                                 bug: Buffer.alloc size checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE)
+test-buffer-new.js                                                             bug: Buffer() called as a function keeps buffer@6's argument checks (no ERR_INVALID_ARG_TYPE)
+test-buffer-no-negative-allocation.js                                          bug: Buffer() called as a function keeps buffer@6's size checks (no ERR_OUT_OF_RANGE)
+test-buffer-over-max-length.js                                                 bug: Buffer() called as a function keeps buffer@6's size checks (no ERR_OUT_OF_RANGE)
 test-buffer-pending-deprecation.js                                             common: expectWarning
 test-buffer-pool-untransferable.js                                             out of scope: worker_threads module
-test-buffer-read.js                                                            bug: buf.read* offset checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE)
-test-buffer-readdouble.js                                                      bug: buf.read* offset checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE)
-test-buffer-readfloat.js                                                       bug: buf.read* offset checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE)
-test-buffer-readint.js                                                         bug: buf.read* offset checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
-test-buffer-readuint.js                                                        bug: buf.read* offset checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
 test-buffer-resizable.js                                                       out of scope: node:test module
 test-buffer-set-inspect-max-bytes.js                                           out of scope: buffer.INSPECT_MAX_BYTES setter checks
 test-buffer-sharedarraybuffer.js                                               engine: SharedArrayBuffer is not exposed by Rustron's SpiderMonkey realm
@@ -56,10 +47,6 @@ test-buffer-tostring-4gb.js                                                    c
 test-buffer-tostring-rangeerror.js                                             common: enoughTestMem
 test-buffer-write-fast.js                                                      internals
 test-buffer-write.js                                                           out of scope: Buffer.prototype asciiSlice/latin1Write and the other internal slice/write methods
-test-buffer-writedouble.js                                                     bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
-test-buffer-writefloat.js                                                      bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
-test-buffer-writeint.js                                                        bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
-test-buffer-writeuint.js                                                       bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
 test-child-process-execfile-maxbuf.js                                          platform: runs 'echo', which Windows has only as a cmd.exe builtin (fails under Node on Windows too)
 test-child-process-execfile.js                                                 common: expectWarning
 test-child-process-execfilesync-maxbuf.js                                      out of scope: util.getSystemErrorName
@@ -487,14 +474,13 @@ test-net-autoselectfamily-commandline-option.js                                c
 test-net-autoselectfamily-default.js                                           common: dns
 test-net-autoselectfamily-ipv4first.js                                         common: dns
 test-net-autoselectfamily.js                                                   common: dns
-test-net-better-error-messages-path.js                                         bug: net.createConnection({ path: {} }) does not throw ERR_INVALID_ARG_TYPE
 test-net-better-error-messages-port-hostname.js                                common: internet
 test-net-blocklist.js                                                          out of scope: net.BlockList
 test-net-boundsocket-transfer-worker.js                                        out of scope: worker_threads module
 test-net-boundsocket.js                                                        common: PIPE
 test-net-buffersize.js                                                         out of scope: socket.bufferSize
 test-net-bytes-read.js                                                         out of scope: socket.bytesRead
-test-net-bytes-stats.js                                                        bug: socket.connect() on a closed socket (reconnect) throws
+test-net-bytes-stats.js                                                        out of scope: socket.bytesRead and bytesWritten
 test-net-bytes-written-large.js                                                out of scope: socket.bytesWritten
 test-net-can-reset-timeout.js                                                  out of scope: socket.setTimeout
 test-net-child-process-connect-reset.js                                        out of scope: child_process 'ipc' stdio
@@ -514,7 +500,7 @@ test-net-connect-options-invalid.js                                            o
 test-net-connect-options-ipv6.js                                               common: hasIPv6
 test-net-connect-options-path.js                                               common: PIPE
 test-net-connect-options-port.js                                               common: localhostIPv4
-test-net-connect-paused-connection.js                                          bug: a paused, unref'd client socket keeps the process alive
+test-net-connect-paused-connection.js                                          bug: a paused client socket keeps the process alive (a paused libuv handle doesn't)
 test-net-connect-reset-after-destroy.js                                        out of scope: socket.resetAndDestroy
 test-net-connect-reset-before-connected.js                                     common: localhostIPv4
 test-net-connect-reset-until-connected.js                                      out of scope: socket.resetAndDestroy
@@ -549,7 +535,6 @@ test-net-persistent-ref-unref.js                                               i
 test-net-pingpong.js                                                           common: PIPE
 test-net-pipe-connect-errors.js                                                common: isIBMi
 test-net-pipe-with-long-path.js                                                common: skip (on Windows)
-test-net-reconnect.js                                                          bug: socket.connect() on a closed socket (reconnect) throws
 test-net-remote-address-port.js                                                common: localhostIPv4
 test-net-reuseport.js                                                          common: net
 test-net-server-async-dispose.mjs                                              common: index.mjs
@@ -592,7 +577,6 @@ test-net-timeout-no-handle.js                                                  c
 test-net-transfer-guards.js                                                    common: PIPE
 test-net-unref-timer-parent-undefined.js                                       common: hasCrypto
 test-net-write-arguments.js                                                    common: invalidArgTypeHelper
-test-net-write-cb-on-destroy-before-connect.js                                 bug: a write queued before connect is never called back if the socket is destroyed first
 test-net-write-fully-async-buffer.js                                           out of scope: global gc() (--expose-gc)
 test-net-write-fully-async-hex-string.js                                       out of scope: global gc() (--expose-gc)
 test-net-write-slow.js                                                         out of scope: socket.setTimeout
@@ -603,7 +587,6 @@ test-path-win32-normalize-device-names.js                                      c
 test-process-abort.js                                                          out of scope: worker_threads module
 test-process-available-memory.js                                               out of scope: process.availableMemory
 test-process-beforeexit-throw-exit.js                                          out of scope: worker_threads module
-test-process-beforeexit.js                                                     bug: closing a server from a 'beforeExit' listener does not lead to another 'beforeExit'
 test-process-binding-internalbinding-allowlist.js                              common: hasIntl
 test-process-binding-util.js                                                   out of scope: process.binding
 test-process-binding.js                                                        internals

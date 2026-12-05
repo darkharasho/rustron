@@ -169,7 +169,6 @@ if (!args.all) {
 console.log('\nbuilt-in        passed  bar');
 for (const [name, , bar] of builtins) {
   const mine = results.filter((r) => r.builtin === name);
-  if (mine.length === 0) continue;
   const passed = mine.filter((r) => r.ok).length;
   console.log(`${name.padEnd(15)} ${String(passed).padStart(3)}/${String(mine.length).padEnd(3)} ` +
               `${String(bar).padStart(3)}${passed < bar ? '  (below bar)' : ''}`);
