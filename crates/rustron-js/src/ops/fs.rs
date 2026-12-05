@@ -855,7 +855,7 @@ fn readdir(args: &mut Args) -> Result<OpValue, OpError> {
             base.join(&rel)
         };
         let mut entries = Vec::new();
-        for entry in fs::read_dir(&dir).map_err(|e| sys(e, "scandir", &dir))? {
+        for entry in fs::read_dir(&dir).map_err(|e| sys(scandir_error(e, &dir), "scandir", &dir))? {
             let entry = entry.map_err(|e| sys(e, "scandir", &dir))?;
             let kind = entry.file_type().map(dirent_type).unwrap_or(0);
             entries.push((entry.file_name(), kind));
@@ -1016,10 +1016,33 @@ fn make_symlink(target: &Path, path: &Path, _kind: Option<&str>) -> io::Result<(
 #[cfg(windows)]
 fn make_symlink(target: &Path, path: &Path, kind: Option<&str>) -> io::Result<()> {
     match kind {
-        Some("dir") => std::os::windows::fs::symlink_dir(target, path),
+        Some("dir") => std::os::windows::fs::symlink_dir(long_symlink_target(target)?, path),
         Some("junction") => win::junction(target, path),
-        _ => std::os::windows::fs::symlink_file(target, path),
+        _ => std::os::windows::fs::symlink_file(long_symlink_target(target)?, path),
     }
+}
+
+/// std passes a symlink's target to CreateSymbolicLinkW as given, which rejects an absolute
+/// target of MAX_PATH (260) characters or more unless the process is long-path aware (Node's
+/// manifest says it is). Such a target is given in its `\\?\` form instead; readlink strips it.
+#[cfg(windows)]
+fn long_symlink_target(target: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    const MAX_PATH: usize = 260;
+    let text = target.as_os_str();
+    if text.encode_wide().count() < MAX_PATH || !target.is_absolute() {
+        return Ok(target.to_path_buf());
+    }
+    // `\\?\` paths are not normalised by Windows, so normalise first (slashes, `.`, `..`).
+    let full = std::path::absolute(target)?;
+    let full_text = full.to_string_lossy();
+    if full_text.starts_with(r"\\?\") {
+        return Ok(full);
+    }
+    Ok(match full_text.strip_prefix(r"\\") {
+        Some(unc) => PathBuf::from(format!(r"\\?\UNC\{unc}")),
+        None => PathBuf::from(format!(r"\\?\{full_text}")),
+    })
 }
 
 fn readlink(args: &mut Args) -> Result<OpValue, OpError> {
@@ -1030,6 +1053,14 @@ fn readlink(args: &mut Args) -> Result<OpValue, OpError> {
 
 /// libuv's readlink reports ERROR_NOT_A_REPARSE_POINT (4390, Windows: not a link) as EINVAL, as
 /// POSIX does. No POSIX errno is that large, so this is the same everywhere.
+/// On Windows, listing a file fails as a missing path; libuv reports ENOTDIR, as POSIX does.
+fn scandir_error(err: io::Error, dir: &Path) -> io::Error {
+    if cfg!(windows) && err.kind() == io::ErrorKind::NotFound && dir.is_file() {
+        return io::ErrorKind::NotADirectory.into();
+    }
+    err
+}
+
 fn readlink_error(err: io::Error) -> io::Error {
     if err.raw_os_error() == Some(4390) {
         return io::ErrorKind::InvalidInput.into();
