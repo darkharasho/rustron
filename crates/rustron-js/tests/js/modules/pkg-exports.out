@@ -1,5 +1,6 @@
 require
 x (require)
+$& (require)
 dual
 node
 plain main

@@ -1,6 +1,8 @@
 // package.json `exports`: conditions, subpath patterns, unexported paths; `main` fallback.
 console.log(require('dual').branch);
 console.log(require('dual/feature/x').feature);
+// `$&` in the matched part is not a replacement pattern.
+console.log(require('dual/feature/$&').feature);
 console.log(require('dual/package.json').name);
 console.log(require('cond'));
 console.log(require('plain').main);

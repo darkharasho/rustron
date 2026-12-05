@@ -317,7 +317,7 @@ function invalidTarget(pkgDir, key, target) {
 function resolveTarget(pkgDir, key, target, match, conditions) {
   if (typeof target === 'string') {
     if (!target.startsWith('./')) throw invalidTarget(pkgDir, key, target);
-    const replaced = match === null ? target : target.replace(/\*/g, match);
+    const replaced = match === null ? target : target.replace(/\*/g, () => match);
     const resolved = resolvePath(pkgDir, replaced);
     if (resolved !== pkgDir && !resolved.startsWith(pkgDir + sep)) throw invalidTarget(pkgDir, key, target);
     return resolved;
