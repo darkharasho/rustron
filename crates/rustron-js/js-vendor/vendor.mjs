@@ -80,5 +80,6 @@ md += '| Package | Version | Licence | In |\n|---|---|---|---|\n';
 for (const { pkg, version, license, file } of listed.sort((a, b) => a.pkg.localeCompare(b.pkg))) {
   md += `| \`${pkg}\` | ${version} | ${license} | \`js/vendor/${file}.js\` |\n`;
 }
+md += '\nCode adapted from Node.js (not vendored packages) is listed in `js/LICENSES-node.md`.\n';
 writeFileSync(join(out, 'LICENSES.md'), md);
 console.log('js/vendor/LICENSES.md');
