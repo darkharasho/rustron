@@ -199,14 +199,22 @@ fn env_delete(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
 }
 
 fn env_keys(_: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let keys = std::env::vars_os().map(|(key, _)| key.to_string_lossy().into_owned());
     Ok(OpValue::Array(
-        std::env::vars_os()
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            // Windows keeps per-drive working directories as `=C:` entries; Node hides them.
-            .filter(|key| !key.starts_with('='))
+        visible_keys(keys)
+            .into_iter()
             .map(OpValue::String)
             .collect(),
     ))
+}
+
+/// The keys `process.env` lists, in order: without Windows' per-drive working directories (`=C:`
+/// entries), which Node hides, and each once (an environment can hold a name twice, and a Proxy's
+/// `ownKeys` must not repeat one).
+fn visible_keys(keys: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    keys.filter(|key| !key.starts_with('=') && seen.insert(key.clone()))
+        .collect()
 }
 
 #[cfg(unix)]
@@ -375,6 +383,12 @@ mod tests {
             env_set(&mut state, vec![key.clone(), OpValue::String("v".into())]).unwrap();
             assert_eq!(env_get(&mut state, vec![key]).unwrap(), OpValue::Undefined);
         }
+    }
+
+    #[test]
+    fn env_keys_are_listed_once_in_order() {
+        let keys = ["B", "=C:", "A", "B", "a"].map(String::from).into_iter();
+        assert_eq!(visible_keys(keys), ["B", "A", "a"]);
     }
 
     #[test]

@@ -45,8 +45,12 @@ function decodeBytes(bytes, encoding) {
 }
 
 const originalFrom = Buffer.from;
+// Node's rule for Buffer.from: an encoding that is not a non-empty string means UTF-8.
 Buffer.from = function from(value, encodingOrOffset, length) {
-  if (typeof value === 'string') return asBuffer(encodeString(value, encodingOf(encodingOrOffset)));
+  if (typeof value === 'string') {
+    const encoding = typeof encodingOrOffset === 'string' && encodingOrOffset !== '' ? encodingOf(encodingOrOffset) : 'utf8';
+    return asBuffer(encodeString(value, encoding));
+  }
   return Reflect.apply(originalFrom, this, [value, encodingOrOffset, length]);
 };
 
@@ -61,9 +65,23 @@ Buffer.prototype.toString = function toString(encoding, start, end) {
   else end = Math.trunc(end) || 0;
   if (end <= start) return '';
   const view = start === 0 && end === length ? this : this.subarray(start, end);
+  // Only `undefined` means UTF-8 here; `null` and '' are unknown encodings, as in Node.
+  if (encoding === null || encoding === '') throw unknownEncoding(encoding);
   return decodeBytes(view, encoding === undefined ? 'utf8' : encodingOf(encoding));
 };
 Buffer.prototype.toLocaleString = Buffer.prototype.toString;
+
+// fill(value, offset?, end?, encoding?): the package's fill, after Node's check of a string
+// value's encoding (which may stand in for offset or end).
+const originalFill = Buffer.prototype.fill;
+Buffer.prototype.fill = function fill(value, offset, end, encoding) {
+  if (typeof value === 'string') {
+    if (typeof offset === 'string') encoding = offset;
+    else if (typeof end === 'string') encoding = end;
+    if (typeof encoding === 'string' && normalizeEncoding(encoding) === undefined) throw unknownEncoding(encoding);
+  }
+  return Reflect.apply(originalFill, this, arguments);
+};
 
 function validateOffset(value, name, max) {
   if (typeof value !== 'number') throw invalidArgType(name, 'number', value);
