@@ -549,7 +549,12 @@ function writeFileCall(defaultFlag) {
   return (path, data, options) => {
     const o = writeFileOptions(options, defaultFlag);
     const target = pathOrFd(path);
-    return { args: [target, writeData(data, o.encoding), typeof target === 'number' ? 0 : o.flags, o.mode], finish: nothing, signal: o.signal };
+    return {
+      args: [target, writeData(data, o.encoding), typeof target === 'number' ? 0 : o.flags, o.mode],
+      finish: nothing,
+      signal: o.signal,
+      openSignal: typeof target === 'number' ? undefined : o.signal,
+    };
   };
 }
 
@@ -647,7 +652,13 @@ const calls = {
     arity: 2,
     prepare: (path, options) => {
       const o = readFileOptions(options);
-      return { args: [pathOrFd(path), o.flags, o.opEncoding], finish: (result) => readFileResult(result, o.jsEncoding), signal: o.signal };
+      const target = pathOrFd(path);
+      return {
+        args: [target, o.flags, o.opEncoding],
+        finish: (result) => readFileResult(result, o.jsEncoding),
+        signal: o.signal,
+        openSignal: typeof target === 'number' ? undefined : o.signal,
+      };
     },
   },
   readlink: {
@@ -736,7 +747,17 @@ function runSync(spec, args) {
 function runAsync(spec, args) {
   const prepared = spec.prepare(...args);
   if (prepared.signal?.aborted) return Promise.reject(abortError(prepared.signal));
-  const promise = prepared.walk ? driveAsync(prepared.walk, walkCallsAsync) : callAsync(prepared.op ?? spec.op, ...prepared.args);
+  let promise = prepared.walk ? driveAsync(prepared.walk, walkCallsAsync) : callAsync(prepared.op ?? spec.op, ...prepared.args);
+  // Given a path, Node opens the file before it checks the signal and reads or writes; the op
+  // does it all at once, so a signal aborted meanwhile rejects the call once the op is done.
+  // (Given a descriptor, Node checks only at the start, as above.)
+  const signal = prepared.openSignal;
+  if (signal) {
+    promise = promise.then((result) => {
+      checkAborted(signal);
+      return result;
+    });
+  }
   return prepared.finish ? promise.then(prepared.finish) : promise;
 }
 
