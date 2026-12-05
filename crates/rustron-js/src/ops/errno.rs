@@ -242,13 +242,30 @@ fn code_for_kind(kind: io::ErrorKind) -> Option<&'static str> {
     })
 }
 
-/// The system error libuv calls `code`. Panics if `code` is not in the table.
+/// The system error libuv calls `code`. Panics if `code` is neither in the table nor a resolver
+/// code below.
 pub(super) fn known(code: &'static str) -> SysError {
+    if let Some((errno, message)) = resolver_error(code) {
+        return SysError {
+            code: code.to_owned(),
+            errno,
+            message: message.to_owned(),
+        };
+    }
     SysError {
         code: code.to_owned(),
         errno: errno_for(code).expect("code is in the table"),
         message: message_for(code).expect("code is in the table").to_owned(),
     }
+}
+
+/// Resolver failures, which are not errnos: libuv's `UV_EAI_*` number (the same on every
+/// platform) and `uv_strerror` text. Node names `EAI_NONAME` `ENOTFOUND`.
+fn resolver_error(code: &str) -> Option<(i32, &'static str)> {
+    Some(match code {
+        "ENOTFOUND" => (-3008, "unknown node or service"),
+        _ => return None,
+    })
 }
 
 /// libuv's UV_UNKNOWN: `unknown error`, -4094 on every platform.
@@ -288,6 +305,16 @@ pub(super) fn describe(err: &io::Error) -> SysError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Every code the ops pass to `OpError::sys` (grep `OpError::sys("`), so none can panic.
+    #[test]
+    fn known_covers_the_codes_ops_raise() {
+        for code in ["EBADF", "EINVAL", "ENOBUFS", "ENOSYS", "ESRCH"] {
+            assert_eq!(known(code).code, code);
+        }
+        let dns = known("ENOTFOUND");
+        assert_eq!((dns.errno, dns.message.as_str()), (-3008, "unknown node or service"));
+    }
 
     #[cfg(unix)]
     #[test]
