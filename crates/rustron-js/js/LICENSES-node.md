@@ -25,4 +25,7 @@ or narwhal.js one it carries) and a note saying what changed.
 | `js/internal/console.js` (`formatTime`) | part of `lib/internal/console/constructor.js` |
 | `js/node/buffer.js` (`Buffer.prototype[inspect.custom]`) | part of `lib/buffer.js` |
 | `js/internal/fs/utils.js` (`Stats`, `Dirent`, flags, options, timestamps) | part of `lib/internal/fs/utils.js` |
+| `js/node/os.js` (`tmpdir`) | part of `lib/os.js` |
+| `js/node/crypto.js` (`Hash`, `Hmac`, `randomBytes`, `randomInt`) | parts of `lib/internal/crypto/hash.js` and `lib/internal/crypto/random.js` |
+| `js/node/zlib.js` (option checks, `constants`) | part of `lib/zlib.js` |
 | `js/internal/fs/cp.js` | `lib/internal/fs/cp/cp.js`, `lib/internal/fs/cp/cp-sync.js` and part of `lib/internal/fs/utils.js` |

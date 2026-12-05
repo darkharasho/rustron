@@ -47,6 +47,7 @@ js_areas! {
     modules,
     globals,
     std,
+    sys,
 }
 
 #[derive(Debug, Default)]

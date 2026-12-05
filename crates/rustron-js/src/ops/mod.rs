@@ -13,11 +13,13 @@ mod crypto;
 mod errno;
 mod fs;
 mod loader;
+mod os;
 pub(crate) mod process;
 mod stdio;
 mod text;
 pub(crate) mod timers;
 mod url;
+mod zlib;
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -278,11 +280,13 @@ impl OpRegistry {
         crypto::register(&mut registry);
         fs::register(&mut registry);
         loader::register(&mut registry);
+        os::register(&mut registry);
         process::register(&mut registry);
         stdio::register(&mut registry);
         text::register(&mut registry);
         timers::register(&mut registry);
         url::register(&mut registry);
+        zlib::register(&mut registry);
         registry
     }
 }

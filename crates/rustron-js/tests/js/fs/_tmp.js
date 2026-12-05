@@ -3,17 +3,13 @@
 // A helper for the fs tests, not a test (js_suite skips files starting with `_`).
 //
 // makeTmp(name) makes a fresh directory under the temp dir and removes it when the process exits.
-// TODO(Task 7): use os.tmpdir() once `os` exists.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
-function tmpRoot() {
-  return process.env.TMPDIR || process.env.TEMP || '/tmp';
-}
-
 function makeTmp(name) {
-  const dir = fs.mkdtempSync(path.join(tmpRoot(), `rustron-${name}-`));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `rustron-${name}-`));
   process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

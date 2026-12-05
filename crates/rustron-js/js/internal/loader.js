@@ -55,10 +55,12 @@ const BUILTINS = {
   assert: 'node/assert.js',
   'assert/strict': 'node/assert_strict.js',
   buffer: 'node/buffer.js',
+  crypto: 'node/crypto.js',
   events: 'node/events.js',
   fs: 'node/fs.js',
   'fs/promises': 'node/fs_promises.js',
   module: 'node/module.js',
+  os: 'node/os.js',
   path: 'node/path.js',
   querystring: 'node/querystring.js',
   'path/posix': 'node/path_posix.js',
@@ -67,6 +69,7 @@ const BUILTINS = {
   url: 'node/url.js',
   util: 'node/util.js',
   'util/types': 'node/util_types.js',
+  zlib: 'node/zlib.js',
 };
 // Built-ins that need the `node:` prefix, as in Node.
 const PREFIX_ONLY = new Set(['sea', 'sqlite', 'test', 'test/reporters']);
