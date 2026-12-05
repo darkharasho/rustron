@@ -352,14 +352,19 @@ unsafe extern "C" fn compile_function(raw: *mut RawJSContext, argc: u32, vp: *mu
     let args = CallArgs::from_vp(vp, argc);
     guarded(raw, "compileFunction", || {
         let mut cx = JSContext::from_ptr(NonNull::new(raw).unwrap());
-        let source = to_op_value(&mut cx, args.get(0));
-        let filename = to_op_value(&mut cx, args.get(1));
-        let params = to_op_value(&mut cx, args.get(2));
+        let mut values = Vec::with_capacity(3);
+        for i in 0..3 {
+            match to_op_value(&mut cx, args.get(i)) {
+                // A getter threw: keep its exception.
+                Err(ConvertError::Pending) => return false,
+                other => values.push(other.ok()),
+            }
+        }
         let (
-            Ok(OpValue::String(source)),
-            Ok(OpValue::String(filename)),
-            Ok(OpValue::Array(params)),
-        ) = (source, filename, params)
+            Some(OpValue::String(source)),
+            Some(OpValue::String(filename)),
+            Some(OpValue::Array(params)),
+        ) = (values[0].take(), values[1].take(), values[2].take())
         else {
             report(
                 raw,

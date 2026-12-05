@@ -200,6 +200,17 @@ fn compile_function_names_the_file() {
 }
 
 #[test]
+fn compile_function_keeps_a_pending_exception() {
+    let result = run(
+        "(ops) => () => { const params = ['a']; Object.defineProperty(params, 0, { get() { throw new Error('boom'); } }); \
+         try { ops.compileFunction('', 'f.js', params); } catch (e) { return e.message; } }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(result, s("boom"));
+}
+
+#[test]
 fn uncaught_exceptions_are_formatted_like_node() {
     let err = run("(ops) => function runMain() { function inner() { throw new RangeError('boom'); } inner(); }", OpValue::Undefined)
         .unwrap_err();
