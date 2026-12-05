@@ -10,6 +10,7 @@
 //! run on the event loop's current-thread Tokio runtime, so they can use Tokio's I/O and timers.
 
 mod errno;
+mod loader;
 mod stdio;
 pub(crate) mod timers;
 
@@ -267,6 +268,7 @@ impl OpRegistry {
     /// Every built-in op.
     pub(crate) fn builtin() -> OpRegistry {
         let mut registry = OpRegistry::default();
+        loader::register(&mut registry);
         stdio::register(&mut registry);
         timers::register(&mut registry);
         registry

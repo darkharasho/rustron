@@ -86,3 +86,26 @@ fn unreadable_entry_prints_the_real_error() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn js_entry_under_type_module_starts_as_esm() {
+    let main = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/js/modules/fixtures/typemod/main.js"
+    );
+    let out = rustron_node(&[main]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "esm cjs true\n");
+}
+
+#[test]
+fn entry_without_extension_is_resolved_like_node() {
+    let entry = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/js/modules/fixtures/cjs/replace"
+    );
+    let out = rustron_node(&[entry]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+}

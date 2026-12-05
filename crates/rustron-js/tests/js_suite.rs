@@ -41,6 +41,7 @@ macro_rules! js_areas {
 js_areas! {
     basic,
     loop_ => "loop",
+    modules,
 }
 
 #[derive(Debug, Default)]

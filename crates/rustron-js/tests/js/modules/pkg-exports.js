@@ -1,0 +1,17 @@
+// package.json `exports`: conditions, subpath patterns, unexported paths; `main` fallback.
+console.log(require('dual').branch);
+console.log(require('dual/feature/x').feature);
+console.log(require('dual/package.json').name);
+console.log(require('cond'));
+console.log(require('plain').main);
+try {
+  require('dual/private.js');
+} catch (err) {
+  console.log(err.code);
+}
+import('dual')
+  .then((ns) => {
+    console.log(ns.branch);
+    return import('dual/feature/x');
+  })
+  .then((ns) => console.log(ns.feature));

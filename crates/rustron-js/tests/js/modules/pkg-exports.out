@@ -1,0 +1,8 @@
+require
+x (require)
+dual
+node
+plain main
+ERR_PACKAGE_PATH_NOT_EXPORTED
+import
+x (import)

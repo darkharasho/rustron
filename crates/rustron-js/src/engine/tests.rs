@@ -264,3 +264,73 @@ fn op_panics_become_js_errors() {
     .unwrap();
     assert_eq!(result, s("internal error in failOpen: want a path"));
 }
+
+/// The module hooks and primitives without the loader: in-memory sources, with full GCs between
+/// the steps to check the module records JS hands to Rust stay alive.
+#[test]
+fn modules_load_link_and_evaluate() {
+    let bootstrap = r#"(ops) => {
+      const files = {
+        a: "import d, { b } from 'b'; globalThis.seen = [b, d];",
+        b: "export const b = 'B'; export default import.meta.url;",
+        c: "export const c = 'C';",
+        bad: "import { missing } from 'c';",
+      };
+      const records = new Map();
+      const record = (name) => {
+        if (!records.has(name)) records.set(name, ops.compileModule(files[name], name));
+        return records.get(name);
+      };
+      return {
+        importModule: (specifier, referrer) => {
+          globalThis.referrers = [...(globalThis.referrers || []), referrer];
+          return record(specifier);
+        },
+        importMeta(module, meta) {
+          meta.url = `meta:${[...records].find(([, r]) => r === module)[0]}`;
+        },
+        main() {
+          ops.moduleLink(record('a'));
+          const promise = ops.moduleEvaluate(record('a'));
+          return [ops.promiseState(promise), ...globalThis.seen];
+        },
+        later() {
+          import('c').then((ns) => { globalThis.dynamic = ns.c; });
+          return 0;
+        },
+        errors() {
+          const caught = [];
+          for (const f of [() => ops.moduleLink({}), () => ops.moduleLink(record('bad'))]) {
+            try { f(); } catch (e) { caught.push(e instanceof Error ? e.constructor.name : String(e)); }
+          }
+          return caught;
+        },
+        result: () => [globalThis.dynamic, ...globalThis.referrers],
+      };
+    }"#;
+    let options = RuntimeOptions {
+        argv: vec![],
+        exec_path: "x".into(),
+        cwd: ".".into(),
+    };
+    let mut engine = Engine::new(OpRegistry::default(), OpState::new(options)).unwrap();
+    engine
+        .bootstrap(bootstrap, "test-bootstrap", crate::JS_SOURCES)
+        .unwrap();
+    let main = engine.call_hook("main", OpValue::Undefined).unwrap();
+    assert_eq!(
+        main,
+        OpValue::Array(vec![s("fulfilled"), s("B"), s("meta:b")])
+    );
+    engine.gc();
+    engine.call_hook("later", OpValue::Undefined).unwrap();
+    engine.gc();
+    engine.checkpoint().unwrap();
+    let errors = engine.call_hook("errors", OpValue::Undefined).unwrap();
+    assert_eq!(errors, OpValue::Array(vec![s("Error"), s("SyntaxError")]));
+    let result = engine.call_hook("result", OpValue::Undefined).unwrap();
+    assert_eq!(
+        result,
+        OpValue::Array(vec![s("C"), s("a"), s("test-bootstrap"), s("bad")])
+    );
+}

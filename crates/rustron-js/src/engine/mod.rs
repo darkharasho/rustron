@@ -1,7 +1,7 @@
 //! The SpiderMonkey layer: the only module with `unsafe` mozjs code.
 //!
 //! One JS runtime with one global (standard classes, one realm), the op functions JS calls, the
-//! `compileFunction` primitive, the microtask queue and promise bookkeeping ([`jobs`]), and
+//! `compileFunction` primitive, ES modules ([`modules`]), the microtask queue and promise bookkeeping ([`jobs`]), and
 //! uncaught-exception formatting.
 //!
 //! The bootstrap script returns an object of hooks (`runMain`, `runTimer`, ...) that the runtime
@@ -9,6 +9,7 @@
 
 mod convert;
 mod jobs;
+mod modules;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -162,6 +163,7 @@ impl Engine {
         unsafe {
             let raw = runtime.cx().raw_cx();
             job_queue = jobs::JobQueue::install(raw)?;
+            modules::install_hooks(runtime.rt());
             let options = RealmOptions::default();
             let obj = JS_NewGlobalObject(
                 raw,
@@ -371,7 +373,7 @@ impl Drop for Engine {
     }
 }
 
-/// `{ <op name>: function, ..., compileFunction }`. Null with an exception pending on failure.
+/// `{ <op name>: function, ..., compileFunction, <module primitives> }`. Null with an exception pending on failure.
 unsafe fn make_ops_object(cx: &mut JSContext, registry: &OpRegistry) -> *mut JSObject {
     let raw = cx.raw_cx();
     rooted!(in(raw) let obj = JS_NewPlainObject(raw));
@@ -388,11 +390,10 @@ unsafe fn make_ops_object(cx: &mut JSContext, registry: &OpRegistry) -> *mut JSO
         .iter()
         .enumerate()
         .map(|(i, (name, _))| (*name, async_op_native as NativeFn, Some(i as i32)));
-    let natives = sync.chain(async_).chain(std::iter::once((
-        "compileFunction",
-        compile_function as NativeFn,
-        None,
-    )));
+    let engine = std::iter::once(("compileFunction", compile_function as NativeFn))
+        .chain(modules::NATIVES.iter().copied())
+        .map(|(name, native)| (name, native, None));
+    let natives = sync.chain(async_).chain(engine);
     rooted!(in(raw) let mut fun = UndefinedValue());
     for (name, native, slot) in natives {
         let cname = CString::new(name).expect("no NUL in op names");
