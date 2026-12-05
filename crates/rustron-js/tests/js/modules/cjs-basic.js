@@ -18,3 +18,8 @@ console.log(require('./fixtures/cjs/a') === a, require('./fixtures/cjs/a.js') ==
 delete require.cache[resolved];
 console.log(require('./fixtures/cjs/a') === a);
 console.log(typeof require.resolve.paths, require.resolve('node:module'), require.resolve('module'));
+try {
+  require('module').createRequire('relative/path.js');
+} catch (err) {
+  console.log(err.code);
+}

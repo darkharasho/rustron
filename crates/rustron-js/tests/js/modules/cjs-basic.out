@@ -10,3 +10,4 @@ true true
 true true
 false
 function node:module module
+ERR_INVALID_ARG_VALUE
