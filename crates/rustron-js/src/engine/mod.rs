@@ -16,6 +16,7 @@
 
 mod clone;
 mod convert;
+mod finalization;
 mod host;
 mod jobs;
 mod modules;
@@ -33,12 +34,13 @@ use anyhow::{anyhow, bail};
 use mozjs::context::{JSContext, RawJSContext};
 use mozjs::gc::Traceable;
 use mozjs::jsapi::{
-    CallArgs, CompileFunction, ExceptionStackBehavior, GetFunctionNativeReserved, Heap,
-    InitRealmStandardClasses, JSObject, JSTracer, JS_AddExtraGCRootsTracer, JS_CallFunctionValue,
-    JS_ClearPendingException, JS_DefineProperty, JS_GetContextPrivate, JS_GetFunctionObject,
-    JS_GetProperty, JS_NewGlobalObject, JS_NewPlainObject, JS_RemoveExtraGCRootsTracer,
-    JS_ReportErrorUTF8, JS_SetContextPrivate, JS_SetPendingException, NewFunctionWithReserved,
-    OnNewGlobalHookOption, SetFunctionNativeReserved, SupportUnscopables, Value, JSPROP_ENUMERATE,
+    CallArgs, ClearKeptObjects, CompileFunction, ExceptionStackBehavior, GetFunctionNativeReserved,
+    HandleValueArray, Heap, InitRealmStandardClasses, JSObject, JSTracer, JS_AddExtraGCRootsTracer,
+    JS_CallFunctionValue, JS_ClearPendingException, JS_DefineProperty, JS_GetContextPrivate,
+    JS_GetFunctionObject, JS_GetProperty, JS_NewGlobalObject, JS_NewPlainObject,
+    JS_RemoveExtraGCRootsTracer, JS_ReportErrorUTF8, JS_SetContextPrivate, JS_SetPendingException,
+    NewFunctionWithReserved, OnNewGlobalHookOption, SetFunctionNativeReserved, SupportUnscopables,
+    Value, JSPROP_ENUMERATE,
 };
 use mozjs::jsval::{Int32Value, ObjectValue, UndefinedValue};
 use mozjs::realm::AutoRealm;
@@ -102,6 +104,9 @@ struct Roots {
     // Boxed: a `Heap` must not move, and the `Vec` moves its items as it grows.
     #[allow(clippy::vec_box)]
     rejected: RefCell<Vec<Box<Heap<*mut JSObject>>>>,
+    /// FinalizationRegistry cleanup functions waiting to run, oldest first (finalization.rs).
+    #[allow(clippy::vec_box)]
+    cleanups: RefCell<Vec<Box<Heap<*mut JSObject>>>>,
 }
 
 impl Roots {
@@ -180,6 +185,9 @@ unsafe extern "C" fn trace_roots(trc: *mut JSTracer, data: *mut c_void) {
     for promise in (*roots.rejected.as_ptr()).iter() {
         promise.trace(trc);
     }
+    for cleanup in (*roots.cleanups.as_ptr()).iter() {
+        cleanup.trace(trc);
+    }
 }
 
 impl Engine {
@@ -215,6 +223,7 @@ impl Engine {
             }
             JS_SetContextPrivate(raw, &*ops as *const OpContext as *mut c_void);
             jobs::track_rejections(raw, roots);
+            finalization::install(raw, roots);
         }
         // From here on, `Drop` undoes the tracer, the context private and the tracker.
         let mut engine = Engine {
@@ -405,6 +414,14 @@ impl Engine {
     /// unhandled rejections. Without that hook (engine tests), it runs every queued job, then
     /// fails with the first rejection still unhandled.
     pub(crate) fn checkpoint(&mut self) -> Result<(), JsError> {
+        let result = self.run_checkpoint();
+        // The end of the checkpoint ends the synchronous run that WeakRef targets are kept alive
+        // for (ECMAScript's ClearKeptObjects, which V8 does after each microtask checkpoint).
+        unsafe { ClearKeptObjects(self.runtime.cx().raw_cx()) };
+        result
+    }
+
+    fn run_checkpoint(&mut self) -> Result<(), JsError> {
         if self.has_hook(c"processTicksAndRejections") {
             return self
                 .call_hook("processTicksAndRejections", OpValue::Undefined)
@@ -428,6 +445,45 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Whether FinalizationRegistry cleanups are waiting to run.
+    pub(crate) fn has_cleanups(&self) -> bool {
+        !self.ops.roots.cleanups.borrow().is_empty()
+    }
+
+    /// Runs the FinalizationRegistry cleanups queued so far, each as a task of its own followed by
+    /// a checkpoint. An exception one throws is an uncaught exception, as in Node.
+    pub(crate) fn run_cleanups(&mut self) -> Result<(), JsError> {
+        let cleanups = std::mem::take(&mut *self.ops.roots.cleanups.borrow_mut());
+        for cleanup in cleanups {
+            let global = self.global();
+            let ctx = &*self.ops;
+            let mut realm = AutoRealm::new(self.runtime.cx(), global);
+            let cx: &mut JSContext = &mut realm;
+            unsafe {
+                let raw = cx.raw_cx();
+                rooted!(in(raw) let this = global.as_ptr());
+                rooted!(in(raw) let fun = ObjectValue(cleanup.get()));
+                drop(cleanup);
+                rooted!(in(raw) let mut result = UndefinedValue());
+                if !JS_CallFunctionValue(
+                    raw,
+                    this.handle().into(),
+                    fun.handle().into(),
+                    &HandleValueArray::empty(),
+                    result.handle_mut().into(),
+                ) || stopping(raw)
+                {
+                    after_failure(cx, ctx)?;
+                }
+            }
+            drop(realm);
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 impl Engine {
     /// A full, non-incremental GC, to check what Rust holds is rooted.
@@ -444,6 +500,7 @@ impl Drop for Engine {
         unsafe {
             let raw = self.runtime.cx().raw_cx();
             jobs::untrack_rejections(raw);
+            finalization::uninstall(raw);
             JS_SetContextPrivate(raw, ptr::null_mut());
             JS_RemoveExtraGCRootsTracer(
                 raw,
@@ -475,6 +532,7 @@ unsafe fn make_ops_object(cx: &mut JSContext, registry: &OpRegistry) -> *mut JSO
         .chain(modules::NATIVES.iter().copied())
         .chain(host::NATIVES.iter().copied())
         .chain(clone::NATIVES.iter().copied())
+        .chain(finalization::NATIVES.iter().copied())
         .map(|(name, native)| (name, native, None));
     let natives = sync.chain(async_).chain(engine);
     rooted!(in(raw) let mut fun = UndefinedValue());

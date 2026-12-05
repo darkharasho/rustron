@@ -6,7 +6,9 @@
 //! 2. a wait for I/O: async ops make progress until one completes or the next timer is due (no
 //!    wait when immediates are queued);
 //! 3. completed async ops, settling their promises, each followed by a checkpoint;
-//! 4. the immediates queued before this phase, each followed by a checkpoint.
+//! 4. the immediates queued before this phase, each followed by a checkpoint;
+//! 5. FinalizationRegistry cleanups queued by a GC, each followed by a checkpoint (V8 posts them
+//!    as tasks to Node's loop). They never keep the loop alive.
 //!
 //! The loop ends when no handle is ref'd and no async op is pending. A weak op (one registered with
 //! [`OpRegistry::async_op_weak`](crate::ops::OpRegistry::async_op_weak), such as a read from a pipe
@@ -174,7 +176,10 @@ pub(crate) fn run(engine: &mut Engine) -> Result<(), JsError> {
         }
         let deadline = {
             let mut state = state.borrow_mut();
-            if state.timers.has_immediates() || event_loop.has_completions() {
+            if state.timers.has_immediates()
+                || event_loop.has_completions()
+                || engine.has_cleanups()
+            {
                 Some(now)
             } else {
                 state.timers.next_deadline()
@@ -196,6 +201,8 @@ pub(crate) fn run(engine: &mut Engine) -> Result<(), JsError> {
             engine.call_hook("runImmediate", OpValue::Number(id.0.into()))?;
             engine.checkpoint()?;
         }
+
+        engine.run_cleanups()?;
     }
     Ok(())
 }
@@ -378,6 +385,40 @@ mod tests {
             "{}",
             err.message()
         );
+    }
+
+    #[test]
+    fn finalization_cleanups_run_as_tasks_after_a_gc() {
+        let recorded = run_loop(
+            "globalThis.registry = new FinalizationRegistry((held) => ops.record(held)); \
+             ops.sleepEcho(1).then(() => { \
+               (() => { registry.register({}, 'collected'); })(); \
+               ops.gc(); ops.record('gc'); \
+               ops.sleepEcho(20).then(() => ops.record('later')); });",
+        )
+        .unwrap();
+        assert_eq!(recorded, vec![s("gc"), s("collected"), s("later")]);
+    }
+
+    #[test]
+    fn queued_cleanups_do_not_keep_the_loop_alive() {
+        // run_loop's own GC queues the cleanup; nothing else keeps the loop alive.
+        let recorded = run_loop(
+            "globalThis.registry = new FinalizationRegistry((held) => ops.record(held)); \
+             (() => { registry.register({}, 'collected'); })();",
+        )
+        .unwrap();
+        assert_eq!(recorded, vec![]);
+    }
+
+    #[test]
+    fn weak_ref_targets_are_released_after_the_checkpoint() {
+        let recorded = run_loop(
+            "const weak = new WeakRef({}); \
+             ops.sleepEcho(1).then(() => { ops.gc(); ops.record(weak.deref() === undefined); });",
+        )
+        .unwrap();
+        assert_eq!(recorded, vec![OpValue::Bool(true)]);
     }
 
     #[test]

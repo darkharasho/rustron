@@ -11,11 +11,16 @@
 //! - `/cookies`: two `set-cookie` headers;
 //! - `/chunks`: `one`, `two` and `three` as separate chunks 100 ms apart;
 //! - `/slow`: answers only after 30 s (for aborts);
+//! - `/big`: 16 MiB in 64 KiB chunks, more than loopback sockets buffer, so a client that does not
+//!   read it holds the connection. It counts as open from the request until the body is all
+//!   sent or the client drops the connection;
+//! - `/open-big`: how many `/big` responses are open;
 //! - `/closed-port`: a port on 127.0.0.1 that nothing listens on (one the OS gave a listener that
 //!   was then closed).
 
 use std::convert::Infallible;
 use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Channel, Full};
@@ -49,6 +54,9 @@ fn json_string(text: &str) -> String {
     out.push('"');
     out
 }
+
+/// `/big` responses still sending.
+static OPEN_BIG: AtomicUsize = AtomicUsize::new(0);
 
 async fn handle(
     request: Request<Incoming>,
@@ -113,6 +121,21 @@ async fn handle(
             headers.append(SET_COOKIE, HeaderValue::from_static("b=2"));
             response
         }
+        "/big" => {
+            OPEN_BIG.fetch_add(1, Ordering::SeqCst);
+            let (mut sender, body) = Channel::<Bytes, Infallible>::new(1);
+            tokio::spawn(async move {
+                let chunk = Bytes::from(vec![b'x'; 64 * 1024]);
+                for _ in 0..256 {
+                    if sender.send_data(chunk.clone()).await.is_err() {
+                        break;
+                    }
+                }
+                OPEN_BIG.fetch_sub(1, Ordering::SeqCst);
+            });
+            Response::new(body.boxed())
+        }
+        "/open-big" => Response::new(full(OPEN_BIG.load(Ordering::SeqCst).to_string())),
         "/chunks" => {
             let (mut sender, body) = Channel::<Bytes, Infallible>::new(1);
             tokio::spawn(async move {

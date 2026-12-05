@@ -61,14 +61,37 @@ function dictionary(init, what) {
   return init;
 }
 
-// A signal that aborts when `parent` does, with its reason.
+// The controller of each following signal, alive while its signal is.
+const followerControllers = new WeakMap();
+// A following signal that was collected stops listening to its parent.
+const followers = new FinalizationRegistry(({ parent, listener }) => {
+  parent.removeEventListener('abort', listener);
+});
+
+// A signal that aborts when `parent` does, with its reason. The parent holds it only weakly, so a
+// long-lived parent (an app-wide signal passed to many fetches) does not keep every one alive.
 function followingSignal(parent) {
   const controller = new AbortController();
+  const { signal } = controller;
   if (parent) {
-    if (parent.aborted) controller.abort(parent.reason);
-    else parent.addEventListener('abort', () => controller.abort(parent.reason), { once: true });
+    if (parent.aborted) {
+      controller.abort(parent.reason);
+    } else {
+      followerControllers.set(signal, controller);
+      const listener = abortFollower(new WeakRef(signal), parent);
+      parent.addEventListener('abort', listener, { once: true });
+      followers.register(signal, { parent, listener });
+    }
   }
-  return controller.signal;
+  return signal;
+}
+
+// Here, not in followingSignal, so that the listener's scope holds the signal only weakly.
+function abortFollower(weakSignal, parent) {
+  return () => {
+    const signal = weakSignal.deref();
+    if (signal !== undefined) followerControllers.get(signal).abort(parent.reason);
+  };
 }
 
 let requestState;
@@ -427,8 +450,41 @@ function requestHeaders(headers) {
   return list;
 }
 
+// What frees a fetched body that is never read to its end: once its stream is collected, the
+// resource (and so the connection) is closed and the fetch stops listening to its signal.
+const bodies = new FinalizationRegistry(({ rid, signal, listener }) => {
+  ops.fetchAbort(rid);
+  signal.removeEventListener('abort', listener);
+  bodyFreed();
+});
+
+// An unread body holds a socket but very little JS memory, so SpiderMonkey's own heuristics may
+// not collect for a long time (V8 scavenges far more often). So once kGcEvery more bodies are
+// alive than after the last check, fetch asks for a full GC; the registry then frees the
+// collected ones.
+const kGcEvery = 64;
+// Fetched bodies neither finished nor collected.
+let liveBodies = 0;
+let liveAfterGc = 0;
+
+function bodyMade() {
+  liveBodies++;
+  if (liveBodies - liveAfterGc >= kGcEvery) {
+    ops.gc();
+    liveAfterGc = liveBodies;
+  }
+}
+
+function bodyFreed() {
+  liveBodies--;
+  if (liveBodies < liveAfterGc) liveAfterGc = liveBodies;
+}
+
+// How each live fetched body's stream is errored on abort: stream -> abort(reason).
+const bodyAborts = new WeakMap();
+
 // The body of a fetched response: a byte stream over the io resource `rid`. `onDone` runs once
-// it ends, fails or is cancelled. Returns the stream and `abort(reason)`, which errors it.
+// it ends, fails or is cancelled.
 function networkBody(rid, onDone) {
   const { ReadableStream } = require('internal/web/streams');
   let controller;
@@ -471,12 +527,27 @@ function networkBody(rid, onDone) {
     },
     { highWaterMark: 0 },
   );
-  const abort = (reason) => {
+  bodyAborts.set(stream, (reason) => {
     if (!finish()) return;
     ops.fetchAbort(rid);
     controller.error(reason);
+  });
+  return stream;
+}
+
+// The abort handler once the head has arrived: it errors the body, which it holds only weakly
+// (the signal may outlive it).
+function abortBody(weakStream, rid) {
+  return (reason) => {
+    const stream = weakStream.deref();
+    if (stream === undefined) ops.fetchAbort(rid);
+    else bodyAborts.get(stream)(reason);
   };
-  return { stream, abort };
+}
+
+// The signal's listener; `watch.onAbort` is what an abort does at the moment.
+function abortListener(watch, signal) {
+  return () => watch.onAbort(signal.reason);
 }
 
 function fetch(input, init = undefined) {
@@ -494,14 +565,20 @@ function fetch(input, init = undefined) {
       throw new TypeError('fetch failed', { cause: new Error('bad port') });
     }
     const rid = ops.fetchOpen();
-    // Until the response arrives, an abort rejects the fetch; then it errors the body.
-    let onAbort = () => {
-      ops.fetchAbort(rid);
-      reject(signal.reason);
+    // Until the response arrives, an abort rejects the fetch; then it errors the body. Nothing
+    // in this scope may refer to the response's body stream, or the signal would keep it alive.
+    const watch = {
+      onAbort(reason) {
+        ops.fetchAbort(rid);
+        reject(reason);
+      },
     };
-    const listener = () => onAbort();
+    const listener = abortListener(watch, signal);
     signal.addEventListener('abort', listener, { once: true });
-    const done = () => signal.removeEventListener('abort', listener);
+    const done = () => {
+      signal.removeEventListener('abort', listener);
+      if (bodies.unregister(watch)) bodyFreed();
+    };
 
     const bodyBytes = state.body === null ? Promise.resolve(undefined) : consumeBytes(state.body);
     bodyBytes
@@ -519,29 +596,7 @@ function fetch(input, init = undefined) {
       .then(
         (head) => {
           if (head === undefined || signal.aborted) return;
-          const headers = new Headers();
-          for (const [name, value] of head.headers) headers.append(name, value);
-          setImmutable(headers);
-          let body = null;
-          if (state.method === 'HEAD' || NULL_BODY_STATUS.includes(head.status)) {
-            ops.fetchAbort(rid);
-            done();
-          } else {
-            const network = networkBody(rid, done);
-            body = streamBody(network.stream);
-            onAbort = () => network.abort(signal.reason);
-          }
-          resolve(
-            makeResponse({
-              type: 'basic',
-              status: head.status,
-              statusText: head.statusText,
-              headers,
-              url: withoutFragment(head.url),
-              redirected: head.redirected,
-              body,
-            }),
-          );
+          resolve(networkResponse(head, rid, state.method, watch, done, signal, listener));
         },
         (raw) => {
           done();
@@ -554,6 +609,34 @@ function fetch(input, init = undefined) {
           reject(new TypeError('fetch failed', { cause: failureCause(raw, state.url) }));
         },
       );
+  });
+}
+
+// The Response of a fetch whose head arrived. Its own function, so that fetch's scope never
+// holds the body stream.
+function networkResponse(head, rid, method, watch, done, signal, listener) {
+  const headers = new Headers();
+  for (const [name, value] of head.headers) headers.append(name, value);
+  setImmutable(headers);
+  let body = null;
+  if (method === 'HEAD' || NULL_BODY_STATUS.includes(head.status)) {
+    ops.fetchAbort(rid);
+    done();
+  } else {
+    const stream = networkBody(rid, done);
+    body = streamBody(stream);
+    watch.onAbort = abortBody(new WeakRef(stream), rid);
+    bodies.register(stream, { rid, signal, listener }, watch);
+    bodyMade();
+  }
+  return makeResponse({
+    type: 'basic',
+    status: head.status,
+    statusText: head.statusText,
+    headers,
+    url: withoutFragment(head.url),
+    redirected: head.redirected,
+    body,
   });
 }
 
