@@ -243,7 +243,17 @@ function fileURLFromPath(filepath, windows, hostname) {
     else escaped += c;
   }
   const url = new URL('file://');
-  if (hostname !== undefined) url.hostname = hostname;
+  if (hostname !== undefined) {
+    // Node parses `file://<hostname>` and throws on a forbidden host code point, where the
+    // hostname setter would ignore it. A delimiter (#, ?, /) ends the hostname, as in the setter.
+    let parsed;
+    try {
+      parsed = new URL(`file://${hostname}/`);
+    } catch {
+      throw new ERR_INVALID_URL(`file://${hostname}`);
+    }
+    url.hostname = parsed.hostname;
+  }
   url.pathname = escaped;
   return url;
 }
