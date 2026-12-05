@@ -27,8 +27,8 @@
 // blocking pool). Argument checks and `constants` follow Node v24.22.3 lib/zlib.js.
 //
 // Options: `level` and `maxOutputLength` (checked once the whole output is made); the others are
-// accepted and ignored. Not here yet: streams (createGzip and the rest), unzip, brotli, zstd,
-// crc32 and `info`.
+// accepted and ignored. `unzip` picks gunzip or inflate from the gzip magic bytes. Not here yet:
+// streams (createGzip and the rest), brotli, zstd, crc32 and `info`.
 
 const { ops } = internal;
 const { Buffer, kMaxLength } = require('buffer');
@@ -167,7 +167,13 @@ function toBuffer(bytes) {
 
 const zlib = module.exports;
 
-for (const mode of ['deflate', 'inflate', 'gzip', 'gunzip', 'deflateRaw', 'inflateRaw']) {
+// The op mode for `mode`; unzip is gunzip for gzip data and inflate otherwise.
+function opMode(mode, bytes) {
+  if (mode !== 'unzip') return mode;
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gunzip' : 'inflate';
+}
+
+for (const mode of ['deflate', 'inflate', 'gzip', 'gunzip', 'deflateRaw', 'inflateRaw', 'unzip']) {
   const syncName = `${mode}Sync`;
   zlib[mode] = {
     [mode](buffer, opts, callback) {
@@ -178,7 +184,8 @@ for (const mode of ['deflate', 'inflate', 'gzip', 'gunzip', 'deflateRaw', 'infla
       const level = levelOf(opts);
       const maxOutput = maxOutputOf(opts);
       validateFunction(callback, 'callback');
-      ops.zlibAsync(mode, inputBytes(buffer), level).then(
+      const input = inputBytes(buffer);
+      ops.zlibAsync(opMode(mode, input), input, level).then(
         (bytes) => {
           let result;
           try {
@@ -199,7 +206,8 @@ for (const mode of ['deflate', 'inflate', 'gzip', 'gunzip', 'deflateRaw', 'infla
       const maxOutput = maxOutputOf(opts);
       let bytes;
       try {
-        bytes = ops.zlibSync(mode, inputBytes(buffer), level);
+        const input = inputBytes(buffer);
+        bytes = ops.zlibSync(opMode(mode, input), input, level);
       } catch (raw) {
         throw raw instanceof Error ? raw : fromOpError(raw);
       }
