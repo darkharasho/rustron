@@ -8,7 +8,7 @@
 const { ops } = internal;
 const vendored = require('vendor/buffer');
 const { coded, outOfRange, invalidArgType } = require('internal/errors');
-const { normalizeEncoding } = require('internal/web/text');
+const { normalizeEncoding, encodeString } = require('internal/web/text');
 const { atob, btoa } = require('internal/web/base64');
 
 const { Buffer } = vendored;
@@ -26,10 +26,6 @@ function encodingOf(encoding) {
 // `bytes` (a Uint8Array) as a Buffer over the same memory.
 function asBuffer(bytes) {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
-
-function encodeString(string, encoding) {
-  return ops.textEncode(string, encoding);
 }
 
 // UTF-16LE keeps lone surrogates, which a Rust string cannot, so it is decoded here.

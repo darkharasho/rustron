@@ -37,6 +37,27 @@ function normalizeEncoding(encoding) {
   }
 }
 
+// The bytes of `string` in `encoding`, a name normalizeEncoding returned. `latin1` and `ascii`
+// keep the low byte of each UTF-16 code unit and `utf16le` each unit, lone surrogates included,
+// so they are done here; the rest go through the text op.
+function encodeString(string, encoding) {
+  if (encoding === 'latin1' || encoding === 'ascii') {
+    const bytes = new Uint8Array(string.length);
+    for (let i = 0; i < string.length; i++) bytes[i] = string.charCodeAt(i);
+    return bytes;
+  }
+  if (encoding === 'utf16le') {
+    const bytes = new Uint8Array(string.length * 2);
+    for (let i = 0; i < string.length; i++) {
+      const unit = string.charCodeAt(i);
+      bytes[2 * i] = unit & 0xff;
+      bytes[2 * i + 1] = unit >> 8;
+    }
+    return bytes;
+  }
+  return ops.textEncode(string, encoding);
+}
+
 // The bytes `input` views, as a Uint8Array over the same memory. A detached buffer has none, as
 // in Node.
 function bytesOf(input, name) {
@@ -205,4 +226,4 @@ class TextDecoder {
   }
 }
 
-module.exports = { TextEncoder, TextDecoder, normalizeEncoding };
+module.exports = { TextEncoder, TextDecoder, normalizeEncoding, encodeString };

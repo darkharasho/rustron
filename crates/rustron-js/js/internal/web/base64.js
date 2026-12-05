@@ -6,6 +6,7 @@
 const { ops } = internal;
 const { coded } = require('internal/errors');
 const { DOMException } = require('internal/web/dom_exception');
+const { encodeString } = require('internal/web/text');
 
 function requireArgument(args, name) {
   if (args.length === 0) throw coded(TypeError, 'ERR_MISSING_ARGS', `The "${name}" argument must be specified`);
@@ -17,7 +18,7 @@ function btoa(input) {
   for (let i = 0; i < text.length; i++) {
     if (text.charCodeAt(i) > 0xff) throw new DOMException('Invalid character', 'InvalidCharacterError');
   }
-  return ops.textDecode(ops.textEncode(text, 'latin1'), 'base64');
+  return ops.textDecode(encodeString(text, 'latin1'), 'base64');
 }
 
 const ASCII_WHITESPACE = /[\t\n\f\r ]+/g;

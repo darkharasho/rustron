@@ -19,7 +19,7 @@
 const { ops } = internal;
 const { formatStack, fromOpError, invalidArgType, invalidArgInstance, outOfRange } = require('internal/errors');
 const { inspect } = require('internal/console');
-const { normalizeEncoding } = require('internal/web/text');
+const { normalizeEncoding, encodeString } = require('internal/web/text');
 
 const info = ops.processInfo();
 
@@ -544,7 +544,7 @@ function makeStdio(fd, tty) {
         err.code = 'ERR_UNKNOWN_ENCODING';
         throw err;
       }
-      if (normalized !== 'utf8') chunk = ops.textEncode(chunk, normalized);
+      if (normalized !== 'utf8') chunk = encodeString(chunk, normalized);
     } else if (!(chunk instanceof Uint8Array)) {
       throw invalidArgType('chunk', 'string or an instance of Buffer or Uint8Array', chunk);
     }

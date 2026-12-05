@@ -1,14 +1,17 @@
 //! Text encoding ops for `Buffer`, `TextEncoder`/`TextDecoder` and `atob`/`btoa`.
 //!
-//! Encodings are Node's canonical names (`js/node/buffer.js` normalises the rest): `utf8`, `hex`,
-//! `base64`, `base64url`, `latin1` and `ascii`; `utf16le` for encoding only.
+//! Encodings are Node's canonical names (`js/internal/web/text.js` normalises the rest).
 //!
-//! - `textEncode(string, encoding)`: the bytes of `string` (`Buffer.from(string, encoding)`). Lone
-//!   surrogates become U+FFFD in UTF-8. `hex` stops at the first pair that is not hex, `base64`
-//!   and `base64url` accept either alphabet, skip other characters and stop at `=`, as Node does.
-//!   `latin1` and `ascii` keep the low byte of each UTF-16 code unit.
-//! - `textDecode(bytes, encoding)`: `buffer.toString(encoding)`. Invalid UTF-8 becomes U+FFFD (one
-//!   per maximal invalid subpart, as in the WHATWG decoder); `ascii` clears the high bit.
+//! - `textEncode(string, encoding)`: the bytes of `string` (`Buffer.from(string, encoding)`) for
+//!   `utf8`, `hex`, `base64` and `base64url`. Lone surrogates become U+FFFD in UTF-8. `hex` stops
+//!   at the first pair that is not hex, `base64` and `base64url` accept either alphabet, skip other
+//!   characters and stop at `=`, as Node does. (`latin1`, `ascii` and `utf16le` keep each UTF-16
+//!   code unit, lone surrogates included, which a Rust string cannot hold; `encodeString` in
+//!   `js/internal/web/text.js` does them.)
+//! - `textDecode(bytes, encoding)`: `buffer.toString(encoding)` for `utf8`, `hex`, `base64`,
+//!   `base64url`, `latin1` and `ascii`.
+//!   Invalid UTF-8 becomes U+FFFD (one per maximal invalid subpart, as in the WHATWG decoder);
+//!   `ascii` clears the high bit.
 //! - `textDecoderDecode(bytes, encoding, fatal, ignoreBOM)`: the WHATWG decoder for `utf-8` and
 //!   `utf-16le`; with `fatal`, invalid input fails with `ERR_ENCODING_INVALID_ENCODED_DATA`.
 
@@ -59,8 +62,6 @@ pub(crate) fn encode(text: &str, encoding: &str) -> Result<Vec<u8>, OpError> {
         "utf8" => text.as_bytes().to_vec(),
         "hex" => hex_decode(text),
         "base64" | "base64url" => base64_decode(text),
-        "latin1" | "ascii" => text.encode_utf16().map(|unit| unit as u8).collect(),
-        "utf16le" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
         other => return Err(unknown_encoding(other)),
     })
 }
@@ -272,11 +273,8 @@ mod tests {
     }
 
     #[test]
-    fn latin1_keeps_the_low_byte_of_each_unit() {
-        assert_eq!(
-            encode("\u{1F600}x\u{100}", "latin1").unwrap(),
-            vec![0x3d, 0x00, 0x78, 0x00]
-        );
+    fn latin1_and_ascii_decode() {
+        assert!(encode("x", "latin1").is_err(), "latin1 is encoded in JS");
         assert_eq!(decode(&[0xe9, 0x80], "ascii").unwrap(), "i\0");
         assert_eq!(decode(&[0xe9], "latin1").unwrap(), "é");
     }

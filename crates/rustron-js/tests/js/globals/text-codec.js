@@ -49,3 +49,13 @@ try {
 const detached = new Uint8Array([0x61]);
 structuredClone(detached.buffer, { transfer: [detached.buffer] });
 console.log(JSON.stringify(new TextDecoder().decode(detached)), JSON.stringify(new TextDecoder().decode(detached.buffer)));
+
+// Only UTF-8 replaces lone surrogates; the other encodings keep their code units, as in Node.
+const lone = 'a𐀀\udfffb';
+for (const encoding of ['utf8', 'utf16le', 'ucs2', 'latin1', 'binary', 'ascii']) {
+  const bytes = Buffer.from(lone, encoding);
+  const written = Buffer.alloc(12);
+  const n = written.write(lone, 1, encoding);
+  console.log(encoding, [...bytes].join(','), n, [...written.subarray(0, n + 1)].join(','), Buffer.byteLength(lone, encoding));
+}
+console.log(JSON.stringify(Buffer.from('\ud800', 'utf16le').toString('utf16le')) === JSON.stringify('\ud800'));
