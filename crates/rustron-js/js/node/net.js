@@ -83,6 +83,7 @@ class Socket extends Duplex {
       writableHighWaterMark: options.writableHighWaterMark,
     });
     this.allowHalfOpen = allowHalfOpen;
+    this.on('end', onReadableStreamEnd);
     this.connecting = false;
     this.server = null;
     this._server = null;
@@ -252,6 +253,22 @@ class Socket extends Duplex {
   setKeepAlive() {
     return this;
   }
+}
+
+// Once the other side has ended, a socket that isn't half-open fails writes with EPIPE, as in
+// Node.
+function onReadableStreamEnd() {
+  if (!this.allowHalfOpen) this.write = writeAfterFIN;
+}
+
+function writeAfterFIN(chunk, encoding, cb) {
+  if (!this.writableEnded) return Duplex.prototype.write.call(this, chunk, encoding, cb);
+  if (typeof encoding === 'function') cb = encoding;
+  const er = new Error('This socket has been ended by the other party');
+  er.code = 'EPIPE';
+  if (typeof cb === 'function') process.nextTick(cb, er);
+  this.destroy(er);
+  return false;
 }
 
 // --- Server -----------------------------------------------------------------------------------
