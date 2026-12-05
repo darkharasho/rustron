@@ -5323,6 +5323,7 @@ dependencies = [
  "reqwest",
  "sha1 0.10.6",
  "sha2",
+ "socket2",
  "tokio",
  "url",
  "windows-sys 0.61.2",

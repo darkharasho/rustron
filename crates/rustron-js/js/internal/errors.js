@@ -229,6 +229,8 @@ E('ERR_FALSY_VALUE_REJECTION', function (reason) {
   this.reason = reason;
   return 'Promise was rejected with falsy value';
 }, Error);
+E('ERR_HTTP_HEADERS_SENT', 'Cannot %s headers after they are sent to the client', Error);
+E('ERR_HTTP_INVALID_STATUS_CODE', 'Invalid status code: %s', RangeError);
 E('ERR_INCOMPATIBLE_OPTION_PAIR', 'Option "%s" cannot be used in combination with option "%s"', TypeError);
 E('ERR_INVALID_ARG_TYPE', (name, expected, actual) => {
   if (!Array.isArray(expected)) expected = [expected];
@@ -318,6 +320,13 @@ E('ERR_OUT_OF_RANGE', (str, range, input, replaceDefaultBoolean = false) => {
   msg += ` It must be ${range}. Received ${received}`;
   return msg;
 }, RangeError);
+E('ERR_SERVER_ALREADY_LISTEN', 'Listen method has been called more than once without closing.', Error);
+E('ERR_SERVER_NOT_RUNNING', 'Server is not running.', Error);
+E('ERR_SOCKET_BAD_PORT', (name, port, allowZero = true) => {
+  const operator = allowZero ? '>=' : '>';
+  return `${name} should be ${operator} 0 and < 65536. Received ${determineSpecificType(port)}.`;
+}, RangeError);
+E('ERR_STREAM_WRITE_AFTER_END', 'write after end', Error);
 E('ERR_UNHANDLED_ERROR', (err = undefined) => {
   const msg = 'Unhandled error.';
   if (err === undefined) return msg;
@@ -374,6 +383,28 @@ function errnoException(raw, syscall, original = undefined) {
   return err;
 }
 
+// Node's exceptionWithHostPort (`withMessage` false: `connect ECONNREFUSED 127.0.0.1:80`) and
+// uvExceptionWithHostPort (`withMessage` true: `listen EADDRINUSE: address already in use
+// :::80`), from an op error's plain `{ code, errno, message }`.
+function exceptionWithHostPort(raw, syscall, address, port, withMessage = false) {
+  let details = '';
+  if (port && port > 0) details = ` ${address}:${port}`;
+  else if (address) details = ` ${address}`;
+  const head = withMessage ? `${syscall} ${raw.code}: ${raw.message}` : `${syscall} ${raw.code}`;
+  const err = new Error(`${head}${details}`);
+  if (withMessage) {
+    err.code = raw.code;
+    err.errno = raw.errno;
+  } else {
+    err.errno = raw.errno;
+    err.code = raw.code;
+  }
+  err.syscall = syscall;
+  err.address = address;
+  if (port) err.port = port;
+  return err;
+}
+
 // Node's AbortError (not the DOMException of the same name).
 class AbortError extends Error {
   constructor(message = 'The operation was aborted', options = undefined) {
@@ -389,6 +420,7 @@ class AbortError extends Error {
 module.exports = {
   fromOpError,
   errnoException,
+  exceptionWithHostPort,
   systemError,
   formatStack,
   coded,

@@ -57,6 +57,7 @@ js_areas! {
     child_process,
     stream,
     fetch,
+    net,
 }
 
 #[derive(Debug, Default)]

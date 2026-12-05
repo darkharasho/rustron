@@ -17,16 +17,13 @@
 use std::cell::RefCell;
 use std::future::{poll_fn, Future};
 use std::io;
-use std::pin::{pin, Pin};
+use std::pin::pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
+use std::task::Poll;
 
-use bytes::Bytes;
-use futures_core::Stream;
 use reqwest::redirect::Policy;
-use tokio::io::{AsyncRead, ReadBuf};
 
-use super::io::IoResource;
+use super::io::{IoResource, StreamReader};
 use super::{LocalBoxFuture, OpError, OpRegistry, OpState, OpValue};
 
 pub(super) fn register(registry: &mut OpRegistry) {
@@ -206,10 +203,9 @@ fn fetch_start(
             .collect();
         let url = response.url().clone();
         let redirected = url != requested;
-        body.set_reader(BodyReader {
-            stream: Box::pin(response.bytes_stream()),
-            chunk: Bytes::new(),
-        });
+        body.set_reader(StreamReader::new(response.bytes_stream(), |e| {
+            io::Error::other(error_text(&e))
+        }));
         Ok(OpValue::Object(vec![
             ("status".into(), OpValue::Number(status.as_u16().into())),
             (
@@ -230,7 +226,7 @@ fn latin1(bytes: &[u8]) -> String {
 }
 
 /// `err` and its causes, `outer: inner: ...`.
-fn error_text(err: &(dyn std::error::Error + 'static)) -> String {
+pub(super) fn error_text(err: &(dyn std::error::Error + 'static)) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
     while let Some(cause) = source {
@@ -264,34 +260,5 @@ fn network_error(err: &reqwest::Error) -> OpError {
     OpError {
         message: error_text(err),
         ..OpError::default()
-    }
-}
-
-/// A response body as an `AsyncRead`, for the io stream JS reads it through.
-struct BodyReader {
-    stream: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>>>>,
-    /// What is left of the last chunk.
-    chunk: Bytes,
-}
-
-impl AsyncRead for BodyReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        while self.chunk.is_empty() {
-            match self.stream.as_mut().poll_next(cx) {
-                Poll::Ready(Some(Ok(chunk))) => self.chunk = chunk,
-                Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Err(io::Error::other(error_text(&e))))
-                }
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        let n = self.chunk.len().min(buf.remaining());
-        buf.put_slice(&self.chunk.split_to(n));
-        Poll::Ready(Ok(()))
     }
 }
