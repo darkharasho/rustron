@@ -178,6 +178,123 @@ Buffer.isEncoding = function isEncoding(encoding) {
   return typeof encoding === 'string' && encoding.length !== 0 && normalizeEncoding(encoding) !== undefined;
 };
 
+// --- Node's argument checks ---------------------------------------------------------------------
+//
+// The number read*/write* methods are Node's (internal/buffer_rw.js). alloc, compare, equals and
+// copy check their arguments as Node v24.22.3 lib/buffer.js does (MIT, see js/LICENSES-node.md).
+// Buffer() called as a function keeps the package's checks.
+
+require('internal/buffer_rw').addBufferPrototypeMethods(Buffer.prototype);
+
+const { validateInteger, validateNumber } = require('internal/validators');
+const { ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE } = require('internal/errors').codes;
+const { kMaxLength } = vendored;
+
+for (const name of ['alloc', 'allocUnsafe', 'allocUnsafeSlow']) {
+  const original = Buffer[name];
+  Buffer[name] = {
+    [name](size, ...rest) {
+      validateNumber(size, 'size', 0, kMaxLength);
+      return Reflect.apply(original, this, [size, ...rest]);
+    },
+  }[name];
+}
+
+function isUint8Array(value) {
+  return value instanceof Uint8Array;
+}
+
+// -1, 0 or 1, as memcmp orders `a[aStart, aEnd)` and `b[bStart, bEnd)`.
+function compareBytes(a, b, aStart = 0, aEnd = a.length, bStart = 0, bEnd = b.length) {
+  const n = Math.min(aEnd - aStart, bEnd - bStart);
+  for (let i = 0; i < n; i++) {
+    const x = a[aStart + i];
+    const y = b[bStart + i];
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  const aLength = aEnd - aStart;
+  const bLength = bEnd - bStart;
+  return aLength < bLength ? -1 : aLength > bLength ? 1 : 0;
+}
+
+Buffer.compare = function compare(buf1, buf2) {
+  if (!isUint8Array(buf1)) throw new ERR_INVALID_ARG_TYPE('buf1', ['Buffer', 'Uint8Array'], buf1);
+  if (!isUint8Array(buf2)) throw new ERR_INVALID_ARG_TYPE('buf2', ['Buffer', 'Uint8Array'], buf2);
+  if (buf1 === buf2) return 0;
+  return compareBytes(buf1, buf2);
+};
+
+Buffer.prototype.equals = function equals(otherBuffer) {
+  if (!isUint8Array(otherBuffer)) throw new ERR_INVALID_ARG_TYPE('otherBuffer', ['Buffer', 'Uint8Array'], otherBuffer);
+  if (this === otherBuffer) return true;
+  if (this.byteLength !== otherBuffer.byteLength) return false;
+  return this.byteLength === 0 || compareBytes(this, otherBuffer) === 0;
+};
+
+function checkOffset(value, name, max = Number.MAX_SAFE_INTEGER) {
+  validateInteger(value, name, 0, max);
+}
+
+Buffer.prototype.compare = function compare(target, targetStart, targetEnd, sourceStart, sourceEnd) {
+  if (!isUint8Array(target)) throw new ERR_INVALID_ARG_TYPE('target', ['Buffer', 'Uint8Array'], target);
+  if (arguments.length === 1) return compareBytes(this, target);
+  if (targetStart === undefined) targetStart = 0;
+  else checkOffset(targetStart, 'targetStart');
+  if (targetEnd === undefined) targetEnd = target.length;
+  else checkOffset(targetEnd, 'targetEnd', target.length);
+  if (sourceStart === undefined) sourceStart = 0;
+  else checkOffset(sourceStart, 'sourceStart');
+  if (sourceEnd === undefined) sourceEnd = this.length;
+  else checkOffset(sourceEnd, 'sourceEnd', this.length);
+  if (sourceStart >= sourceEnd) return targetStart >= targetEnd ? 0 : -1;
+  if (targetStart >= targetEnd) return 1;
+  return compareBytes(this, target, sourceStart, sourceEnd, targetStart, targetEnd);
+};
+
+// Node's toInteger: a safe integer, floored; anything else is `defaultVal`.
+function toInteger(n, defaultVal) {
+  n = +n;
+  if (!Number.isNaN(n) && n >= Number.MIN_SAFE_INTEGER && n <= Number.MAX_SAFE_INTEGER) {
+    return n % 1 === 0 ? n : Math.floor(n);
+  }
+  return defaultVal;
+}
+
+Buffer.prototype.copy = function copy(target, targetStart, sourceStart, sourceEnd) {
+  const source = this;
+  if (!ArrayBuffer.isView(source)) throw new ERR_INVALID_ARG_TYPE('source', ['Buffer', 'Uint8Array'], source);
+  if (!ArrayBuffer.isView(target)) throw new ERR_INVALID_ARG_TYPE('target', ['Buffer', 'Uint8Array'], target);
+  if (targetStart === undefined) {
+    targetStart = 0;
+  } else {
+    targetStart = Number.isInteger(targetStart) ? targetStart : toInteger(targetStart, 0);
+    if (targetStart < 0) throw new ERR_OUT_OF_RANGE('targetStart', '>= 0', targetStart);
+  }
+  if (sourceStart === undefined) {
+    sourceStart = 0;
+  } else {
+    sourceStart = Number.isInteger(sourceStart) ? sourceStart : toInteger(sourceStart, 0);
+    if (sourceStart < 0 || sourceStart > source.byteLength) {
+      throw new ERR_OUT_OF_RANGE('sourceStart', `>= 0 && <= ${source.byteLength}`, sourceStart);
+    }
+  }
+  if (sourceEnd === undefined) {
+    sourceEnd = source.byteLength;
+  } else {
+    sourceEnd = Number.isInteger(sourceEnd) ? sourceEnd : toInteger(sourceEnd, 0);
+    if (sourceEnd < 0) throw new ERR_OUT_OF_RANGE('sourceEnd', '>= 0', sourceEnd);
+  }
+  if (targetStart >= target.byteLength || sourceStart >= sourceEnd) return 0;
+  if (sourceEnd - sourceStart > target.byteLength - targetStart) sourceEnd = sourceStart + target.byteLength - targetStart;
+  let nb = sourceEnd - sourceStart;
+  const sourceLen = source.byteLength - sourceStart;
+  if (nb > sourceLen) nb = sourceLen;
+  if (nb <= 0) return 0;
+  const from = new Uint8Array(source.buffer, source.byteOffset + sourceStart, nb);
+  new Uint8Array(target.buffer, target.byteOffset, target.byteLength).set(from, targetStart);
+  return nb;
+};
+
 // Node's util.inspect output: `<Buffer 68 69 ... 10 more bytes>`, then any extra own properties.
 // Adapted from Node v24.22.3 lib/buffer.js `Buffer.prototype[customInspectSymbol]` (MIT, see
 // js/LICENSES-node.md).

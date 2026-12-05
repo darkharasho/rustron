@@ -23,7 +23,8 @@ or narwhal.js one it carries) and a note saying what changed.
 | `js/node/url.js` | `lib/url.js` and part of `lib/internal/url.js` |
 | `js/node/util.js` | parts of `lib/util.js` and `lib/internal/util.js` |
 | `js/internal/console.js` (`formatTime`) | part of `lib/internal/console/constructor.js` |
-| `js/node/buffer.js` (`Buffer.prototype[inspect.custom]`) | part of `lib/buffer.js` |
+| `js/node/buffer.js` (`Buffer.prototype[inspect.custom]`, the checks in alloc, compare, equals and copy) | part of `lib/buffer.js` |
+| `js/internal/buffer_rw.js` | part of `lib/internal/buffer.js` |
 | `js/internal/fs/utils.js` (`Stats`, `Dirent`, flags, options, timestamps) | part of `lib/internal/fs/utils.js` |
 | `js/node/os.js` (`tmpdir`) | part of `lib/os.js` |
 | `js/node/crypto.js` (`Hash`, `Hmac`, `randomBytes`, `randomInt`) | parts of `lib/internal/crypto/hash.js` and `lib/internal/crypto/random.js` |
