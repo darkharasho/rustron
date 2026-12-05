@@ -10,6 +10,7 @@ const vendored = require('vendor/buffer');
 const { coded, outOfRange, invalidArgType } = require('internal/errors');
 const { normalizeEncoding, encodeString } = require('internal/web/text');
 const { atob, btoa } = require('internal/web/base64');
+const { Blob, File } = require('internal/web/blob');
 
 const { Buffer } = vendored;
 // The bundler renamed the function (`Buffer2`).
@@ -213,6 +214,8 @@ module.exports = {
   Buffer,
   atob,
   btoa,
+  Blob,
+  File,
   kStringMaxLength,
   constants: { MAX_LENGTH: vendored.kMaxLength, MAX_STRING_LENGTH: kStringMaxLength },
 };

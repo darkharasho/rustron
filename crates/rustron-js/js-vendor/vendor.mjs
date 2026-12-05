@@ -23,6 +23,9 @@ const PACKAGES = {
   // lib/stream.js is the shape of Node's node:stream (the legacy Stream with Readable, pipeline,
   // promises... on it); the main entry would load node:stream itself first.
   'readable-stream': { name: 'readable-stream', entry: 'readable-stream/lib/stream.js' },
+  // The WHATWG streams (ReadableStream, WritableStream, TransformStream...) as a ponyfill: it
+  // exports the classes and leaves globalThis alone; internal/bootstrap.js installs them.
+  'web-streams': { name: 'web-streams-polyfill', entry: 'web-streams-polyfill' },
 };
 
 // Node built-ins a vendored package may require; they resolve to Rustron's at run time.

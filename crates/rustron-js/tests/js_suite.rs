@@ -12,7 +12,13 @@
 //!
 //! Files whose name starts with `_` are helpers for the tests next to them, not tests.
 //!
+//! Every run gets `RUSTRON_TEST_HTTP`, the base URL of the local HTTP server of
+//! `support/http_fixture.rs`, started once per test binary.
+//!
 //! One `#[test]` per area directory: `cargo test -p rustron-js --test js_suite <area>`.
+
+#[path = "support/http_fixture.rs"]
+mod http_fixture;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -50,6 +56,7 @@ js_areas! {
     sys,
     child_process,
     stream,
+    fetch,
 }
 
 #[derive(Debug, Default)]
@@ -130,12 +137,18 @@ fn reference_node() -> Option<&'static str> {
     }
 }
 
+fn http_fixture_url() -> &'static str {
+    static URL: OnceLock<String> = OnceLock::new();
+    URL.get_or_init(http_fixture::start)
+}
+
 /// Runs `program file`. A run that outlives `TIMEOUT` (an event loop that never empties) is
 /// killed and returns `None`.
 fn run(program: &str, file: &Path) -> Option<Output> {
     let mut child = Command::new(program)
         .arg(file)
         .current_dir(file.parent().unwrap())
+        .env("RUSTRON_TEST_HTTP", http_fixture_url())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

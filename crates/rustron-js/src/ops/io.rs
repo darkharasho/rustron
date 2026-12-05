@@ -1,5 +1,6 @@
-//! Byte streams JS reads and writes by resource id: a child's stdio pipes now, sockets later.
-//! `internal/stream_rid.js` wraps them as Node streams.
+//! Byte streams JS reads and writes by resource id: a child's stdio pipes and fetch's response
+//! bodies now, sockets later. `internal/stream_rid.js` wraps them as Node streams and
+//! `internal/web/fetch.js` as a ReadableStream.
 //!
 //! Ops:
 //! - `ioRead(rid, size)` resolves to a `Uint8Array` of at most `size` bytes, or `null` at the end
@@ -20,6 +21,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::Notify;
 
 use super::{HandleId, OpError, OpRegistry, OpState, OpValue};
 
@@ -45,6 +47,10 @@ struct IoStream {
     /// The liveness handle of the pending read.
     reading: Cell<Option<HandleId>>,
     unrefed: Cell<bool>,
+    /// Set, and `on_close` notified, when the stream is closed, so whatever is still producing
+    /// its reader (a fetch waiting for its response) can give up.
+    closed: Cell<bool>,
+    on_close: Notify,
 }
 
 /// The resource-table entry of a stream.
@@ -62,6 +68,30 @@ impl IoResource {
         let stream = IoStream::default();
         *stream.writer.borrow_mut() = Some(Box::new(writer));
         IoResource(Rc::new(stream))
+    }
+
+    /// A stream whose reader comes later, through [`set_reader`](Self::set_reader). Until then a
+    /// read ends at once.
+    pub(crate) fn pending() -> IoResource {
+        IoResource(Rc::new(IoStream::default()))
+    }
+
+    /// Gives the stream its reader, unless it was closed meanwhile (then `reader` is dropped).
+    pub(crate) fn set_reader(&self, reader: impl AsyncRead + Unpin + 'static) {
+        if !self.0.closed.get() {
+            *self.0.reader.borrow_mut() = Some(Box::new(reader));
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.closed.get()
+    }
+
+    /// Completes once the stream is closed (at once if it is).
+    pub(crate) async fn closed(&self) {
+        while !self.0.closed.get() {
+            self.0.on_close.notified().await;
+        }
     }
 }
 
@@ -196,11 +226,23 @@ fn io_write(
 }
 
 fn io_close(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    if close(state, &args) {
+        Ok(OpValue::Undefined)
+    } else {
+        Err(bad_rid("close"))
+    }
+}
+
+/// Closes the stream `args[0]` names, as `ioClose` does. Returns whether there was one.
+pub(crate) fn close(state: &mut OpState, args: &[OpValue]) -> bool {
     let Some(IoResource(io)) =
-        rid_arg(&args).and_then(|rid| state.resources.take::<IoResource>(rid))
+        rid_arg(args).and_then(|rid| state.resources.take::<IoResource>(rid))
     else {
-        return Err(bad_rid("close"));
+        return false;
     };
+    io.closed.set(true);
+    // A stored permit, so a waiter that is not polling yet still sees it.
+    io.on_close.notify_one();
     io.reader.borrow_mut().take();
     io.writer.borrow_mut().take();
     if let Some(handle) = io.reading.take() {
@@ -211,7 +253,7 @@ fn io_close(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError>
             waker.wake();
         }
     }
-    Ok(OpValue::Undefined)
+    true
 }
 
 fn io_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {

@@ -12,6 +12,7 @@
 mod child;
 mod crypto;
 mod errno;
+mod fetch;
 mod fs;
 pub(crate) mod io;
 mod loader;
@@ -196,6 +197,7 @@ pub struct OpState {
     pub options: RuntimeOptions,
     pub(crate) handles: Handles,
     pub(crate) timers: timers::Timers,
+    pub(crate) fetch_clients: fetch::Clients,
 }
 
 impl OpState {
@@ -206,6 +208,7 @@ impl OpState {
             options,
             handles: Handles::default(),
             timers: timers::Timers::default(),
+            fetch_clients: fetch::Clients::default(),
         }
     }
 
@@ -303,6 +306,7 @@ impl OpRegistry {
         let mut registry = OpRegistry::default();
         child::register(&mut registry);
         crypto::register(&mut registry);
+        fetch::register(&mut registry);
         fs::register(&mut registry);
         io::register(&mut registry);
         loader::register(&mut registry);

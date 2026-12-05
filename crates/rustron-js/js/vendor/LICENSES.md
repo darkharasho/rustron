@@ -11,5 +11,6 @@ esbuild bundle and starts with the licences of the packages in it.
 | `readable-stream` | 4.8.0 | MIT | `js/vendor/readable-stream.js` |
 | `safe-buffer` | 5.2.1 | MIT | `js/vendor/string_decoder.js` |
 | `string_decoder` | 1.3.0 | MIT | `js/vendor/string_decoder.js` |
+| `web-streams-polyfill` | 4.5.1 | MIT | `js/vendor/web-streams.js` |
 
 Code adapted from Node.js (not vendored packages) is listed in `js/LICENSES-node.md`.

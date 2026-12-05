@@ -99,6 +99,56 @@
   const { crypto } = internalRequire('internal/web/crypto');
   Object.defineProperty(globalThis, 'crypto', { get: () => crypto, enumerable: true, configurable: true });
 
+  // Loaded on first use, as Node's lazy globals: the web streams (the vendored
+  // web-streams-polyfill), Blob and File, FormData, and fetch with its classes.
+  const lazy = (id) => () => internalRequire(id);
+  const lazyGlobals = {
+    'internal/web/streams': [
+      'ReadableStream',
+      'ReadableStreamDefaultReader',
+      'ReadableStreamBYOBReader',
+      'ReadableStreamBYOBRequest',
+      'ReadableByteStreamController',
+      'ReadableStreamDefaultController',
+      'TransformStream',
+      'TransformStreamDefaultController',
+      'WritableStream',
+      'WritableStreamDefaultWriter',
+      'WritableStreamDefaultController',
+      'ByteLengthQueuingStrategy',
+      'CountQueuingStrategy',
+      'TextEncoderStream',
+      'TextDecoderStream',
+    ],
+    'internal/web/blob': ['Blob', 'File'],
+    'internal/web/form_data': ['FormData'],
+    'internal/web/headers': ['Headers'],
+    'internal/web/fetch': ['Request', 'Response'],
+  };
+  for (const [id, names] of Object.entries(lazyGlobals)) {
+    const load = lazy(id);
+    for (const name of names) {
+      // The first read replaces the accessor with the plain value Node shows.
+      defineAccessor(
+        name,
+        () => {
+          const value = load()[name];
+          defineValue(name, value, false);
+          return value;
+        },
+        false,
+      );
+    }
+  }
+  // A plain function, as in Node, that loads fetch on its first call.
+  defineValue(
+    'fetch',
+    function fetch(input, init = undefined) {
+      return internalRequire('internal/web/fetch').fetch(input, init);
+    },
+    true,
+  );
+
   function runMain({ kind, filename, source, cwd, windows }) {
     loader.init({ sources, internalRequire, internalCached: (id) => cache.get(id), cwd, windows });
     if (kind === 'eval') {
