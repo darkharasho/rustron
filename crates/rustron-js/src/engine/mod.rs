@@ -51,7 +51,7 @@ use mozjs::rust::{
 
 use crate::event_loop::{EventLoop, PromiseId};
 use crate::ops::{OpError, OpRegistry, OpState, OpValue};
-use convert::{from_op_value, from_op_value_owned, to_op_value, ConvertError};
+use convert::{from_op_value, to_op_value, ConvertError};
 use uncaught::{after_failure, stopping, take_exception};
 
 /// Why JS stopped running.
@@ -555,7 +555,7 @@ unsafe extern "C" fn op_native(raw: *mut RawJSContext, argc: u32, vp: *mut Value
         let mut cx = JSContext::from_ptr(NonNull::new(raw).unwrap());
         let result = op(&mut ctx.state.borrow_mut(), values);
         match result {
-            Ok(value) => from_op_value_owned(&mut cx, value, args.rval()),
+            Ok(value) => from_op_value(&mut cx, &value, args.rval()),
             Err(err) => {
                 rooted!(in(raw) let mut thrown = UndefinedValue());
                 if from_op_value(&mut cx, &err.to_op_value(), thrown.handle_mut().into()) {

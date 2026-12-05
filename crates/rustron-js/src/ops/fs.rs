@@ -19,9 +19,10 @@
 //!   order; `fsAccess(path, mode)`, `fsChmod(path, mode)`, `fsUtimes(path, atime, mtime)`
 //!   (seconds).
 //! - Directories: `fsMkdir(path, recursive, mode)` -> the first directory made (recursive) or
-//!   undefined, `fsMkdtemp(prefix)`, `fsReaddir(path, withFileTypes, recursive)` ->
-//!   `[[dir, name, type], ...]` (`dir` relative to `path`, `''` at the top; `type` a
-//!   `UV_DIRENT_*`), `fsRmdir(path)`, `fsRm(path, recursive, force, maxRetries, retryDelay)`.
+//!   undefined, `fsMkdtemp(prefix)`, `fsReaddir(path, withFileTypes, recursive,
+//!   followLinks)` -> `[[dir, name, type], ...]` (`dir` relative to `path`, `''` at the top;
+//!   `type` a `UV_DIRENT_*`; `followLinks`: recursive listing also descends into links to
+//!   directories, which names always do), `fsRmdir(path)`, `fsRm(path, recursive, force, maxRetries, retryDelay)`.
 //! - Names: `fsRename(from, to)`, `fsCopyFile(src, dest, mode)`, `fsRealpath(path, jsStyle)`,
 //!   `fsSymlink(target, path, type)`, `fsReadlink(path)`, `fsUnlink(path)`, `fsLink(from, to)`,
 //!   `fsTruncate(path, len)`.
@@ -836,6 +837,7 @@ fn readdir(args: &mut Args) -> Result<OpValue, OpError> {
     let base = args.path()?;
     let with_types = args.bool();
     let recursive = args.bool();
+    let follow_links = args.bool() || !with_types;
     let mut out = Vec::new();
     // Node's order: the whole of each directory, then its subdirectories in that order.
     let mut queue = vec![PathBuf::new()];
@@ -860,9 +862,10 @@ fn readdir(args: &mut Args) -> Result<OpValue, OpError> {
         let rel_text = rel.to_string_lossy().into_owned();
         for (name, kind) in entries {
             if recursive {
-                // withFileTypes follows only real directories; names also follow links to them.
+                // Node's sync and callback forms descend into links to directories; its
+                // fs.promises.readdir with withFileTypes does not.
                 let descend = kind == DIRENT_DIR
-                    || (!with_types && kind == DIRENT_LINK && dir.join(&name).is_dir());
+                    || (follow_links && kind == DIRENT_LINK && dir.join(&name).is_dir());
                 if descend {
                     queue.push(rel.join(&name));
                 }
@@ -1031,8 +1034,17 @@ fn make_symlink(target: &Path, path: &Path, kind: Option<&str>) -> io::Result<()
 
 fn readlink(args: &mut Args) -> Result<OpValue, OpError> {
     let path = args.path()?;
-    let target = fs::read_link(&path).map_err(|e| sys(e, "readlink", &path))?;
+    let target = fs::read_link(&path).map_err(|e| sys(readlink_error(e), "readlink", &path))?;
     Ok(path_value(&without_verbatim_prefix(&target)))
+}
+
+/// libuv's readlink reports ERROR_NOT_A_REPARSE_POINT (4390, Windows: not a link) as EINVAL, as
+/// POSIX does. No POSIX errno is that large, so this is the same everywhere.
+fn readlink_error(err: io::Error) -> io::Error {
+    if err.raw_os_error() == Some(4390) {
+        return io::ErrorKind::InvalidInput.into();
+    }
+    err
 }
 
 fn unlink(args: &mut Args) -> Result<OpValue, OpError> {
@@ -1363,6 +1375,15 @@ mod tests {
             without_verbatim_prefix(Path::new("/a/b.js")),
             Path::new("/a/b.js")
         );
+    }
+
+    #[test]
+    fn readlink_of_a_non_link_is_einval_on_windows_too() {
+        let err = readlink_error(io::Error::from_raw_os_error(4390));
+        let op = OpError::from_io(&err, "readlink", None);
+        assert_eq!(op.code.as_deref(), Some("EINVAL"));
+        let other = readlink_error(io::Error::from_raw_os_error(2));
+        assert_eq!(other.raw_os_error(), Some(2));
     }
 
     #[test]

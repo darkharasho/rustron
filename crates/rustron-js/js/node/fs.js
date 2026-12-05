@@ -50,7 +50,7 @@ function define(name, spec, syncName = `${name}Sync`) {
 }
 
 for (const name of Object.keys(calls)) {
-  if (name !== 'realpathNative') define(name, calls[name]);
+  if (name !== 'realpathNative' && name !== 'readdirPromises') define(name, calls[name]);
 }
 
 // realpath.native and realpathSync.native: the OS's realpath.

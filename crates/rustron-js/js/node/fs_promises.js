@@ -22,12 +22,13 @@ function define(name, spec) {
 }
 
 for (const name of Object.keys(calls)) {
-  if (name !== 'realpath' && name !== 'realpathNative' && name !== 'close' && !name.startsWith('f')) {
+  if (!['realpath', 'realpathNative', 'readdirPromises', 'close'].includes(name) && !name.startsWith('f')) {
     define(name, calls[name]);
   }
 }
-// fs.promises.realpath is the OS's realpath, as in Node.
+// fs.promises.realpath is the OS's realpath, and readdir does not follow links, as in Node.
 define('realpath', calls.realpathNative);
+define('readdir', calls.readdirPromises);
 
 // readFile, writeFile and appendFile also take a FileHandle.
 for (const name of ['readFile', 'writeFile', 'appendFile']) {

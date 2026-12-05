@@ -325,8 +325,8 @@ function* onLink(destStat, src, dest, opts, path) {
   try {
     resolvedDest = yield ['readlink', dest];
   } catch (err) {
-    // dest is a file or directory (Windows may say UNKNOWN); symlink fails if it exists.
-    if (err.code === 'EINVAL' || err.code === 'UNKNOWN') return yield ['symlink', resolvedSrc, dest, symlinkType];
+    // dest is a file or directory; symlink fails if it exists.
+    if (err.code === 'EINVAL') return yield ['symlink', resolvedSrc, dest, symlinkType];
     throw err;
   }
   if (!path.isAbsolute(resolvedDest)) resolvedDest = path.resolve(path.dirname(dest), resolvedDest);

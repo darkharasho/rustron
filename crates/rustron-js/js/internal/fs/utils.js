@@ -553,6 +553,27 @@ function statCall(path, options) {
   return { args: [getValidatedPath(path)], finish: toStats };
 }
 
+function readdirCall(followLinks) {
+  return {
+    op: 'fsReaddir',
+    arity: 2,
+    prepare: (path, options) => {
+      options = getOptions(options);
+      path = getValidatedPath(path);
+      const withFileTypes = Boolean(options.withFileTypes);
+      const encoding = options.encoding;
+      const finish = (entries) =>
+        entries.map(([dir, name, type]) => {
+          if (withFileTypes) {
+            return new Dirent(encodeName(name, encoding), type, dir === '' ? path : lazy.path.join(path, dir));
+          }
+          return encodeName(dir === '' ? name : lazy.path.join(dir, name), encoding);
+        });
+      return { args: [path, withFileTypes, Boolean(options.recursive), followLinks], finish };
+    },
+  };
+}
+
 const calls = {
   access: { op: 'fsAccess', arity: 2, prepare: (path, mode) => ({ args: [getValidatedPath(path), accessMode(mode)], finish: nothing }) },
   appendFile: { op: 'fsWriteFile', arity: 3, prepare: writeFileCall('a') },
@@ -608,24 +629,9 @@ const calls = {
     arity: 3,
     prepare: (path, flags, mode) => ({ args: [getValidatedPath(path), stringToFlags(flags), parseFileMode(mode, 'mode', 0o666)] }),
   },
-  readdir: {
-    op: 'fsReaddir',
-    arity: 2,
-    prepare: (path, options) => {
-      options = getOptions(options);
-      path = getValidatedPath(path);
-      const withFileTypes = Boolean(options.withFileTypes);
-      const encoding = options.encoding;
-      const finish = (entries) =>
-        entries.map(([dir, name, type]) => {
-          if (withFileTypes) {
-            return new Dirent(encodeName(name, encoding), type, dir === '' ? path : lazy.path.join(path, dir));
-          }
-          return encodeName(dir === '' ? name : lazy.path.join(dir, name), encoding);
-        });
-      return { args: [path, withFileTypes, Boolean(options.recursive)], finish };
-    },
-  },
+  readdir: readdirCall(true),
+  // fs.promises.readdir: with withFileTypes, recursion does not go into links to directories.
+  readdirPromises: readdirCall(false),
   readFile: {
     op: 'fsReadFile',
     arity: 2,

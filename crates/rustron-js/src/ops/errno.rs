@@ -111,6 +111,9 @@ table! {
     ENOTSUP -4049 "operation not supported on socket";
     ENOTTY -4029 "inappropriate ioctl for device";
     ENXIO -4033 "no such device or address";
+    // libuv's end of file, not an errno; Windows' ERROR_BROKEN_PIPE.
+    #[cfg(any())]
+    EOF -4095 "end of file";
     EOVERFLOW -4026 "value too large for defined data type";
     EPERM -4048 "operation not permitted";
     EPIPE -4047 "broken pipe";
@@ -134,43 +137,72 @@ table! {
     EXDEV -4037 "cross-device link not permitted";
 }
 
-/// The code for a Win32 or Winsock error number (a subset of libuv's `uv_translate_sys_error`).
-#[cfg(not(unix))]
-fn code_for_os_error(raw: i32) -> Option<&'static str> {
+/// The code for a Win32 or Winsock error number: libuv v1.52.1's `uv_translate_sys_error`
+/// (`src/win/error.c`), the libuv in Node v24.22.3, case for case. `None` is libuv's
+/// `UV_UNKNOWN`. A plain function, so it is tested on every platform.
+#[cfg_attr(unix, allow(dead_code))]
+fn win32_code(raw: i32) -> Option<&'static str> {
     Some(match raw {
-        2 | 3 | 15 | 53 | 67 | 123 | 126 | 161 => "ENOENT",
-        5 | 1314 => "EPERM",
-        19 => "EROFS",
-        32 | 33 => "EBUSY",
-        80 | 183 => "EEXIST",
-        145 => "ENOTEMPTY",
-        267 => "ENOTDIR",
-        1 => "EISDIR",
-        6 => "EBADF",
-        87 | 10022 => "EINVAL",
-        4 | 10024 => "EMFILE",
-        109 | 232 => "EPIPE",
-        39 | 112 => "ENOSPC",
-        17 => "EXDEV",
-        206 => "ENAMETOOLONG",
-        1921 => "ELOOP",
-        8 | 14 => "ENOMEM",
-        50 => "ENOTSUP",
-        995 => "ECANCELED",
-        121 | 1460 | 10060 => "ETIMEDOUT",
-        1225 | 10061 => "ECONNREFUSED",
-        64 | 10054 => "ECONNRESET",
-        1236 | 10053 => "ECONNABORTED",
-        10048 => "EADDRINUSE",
-        10049 => "EADDRNOTAVAIL",
-        10057 => "ENOTCONN",
-        10065 => "EHOSTUNREACH",
-        10051 => "ENETUNREACH",
-        10035 => "EAGAIN",
-        10013 => "EACCES",
-        10004 => "EINTR",
+        208 => "E2BIG",                 // ERROR_META_EXPANSION_TOO_LONG
+        10013 | 740 | 1920 => "EACCES", // WSAEACCES, ELEVATION_REQUIRED, CANT_ACCESS_FILE
+        1227 | 10048 => "EADDRINUSE",   // ADDRESS_ALREADY_ASSOCIATED, WSAEADDRINUSE
+        10049 => "EADDRNOTAVAIL",       // WSAEADDRNOTAVAIL
+        10047 => "EAFNOSUPPORT",        // WSAEAFNOSUPPORT
+        10035 | 232 => "EAGAIN",        // WSAEWOULDBLOCK, NO_DATA
+        10037 => "EALREADY",            // WSAEALREADY
+        1004 | 6 => "EBADF",            // INVALID_FLAGS, INVALID_HANDLE
+        33 | 231 | 32 => "EBUSY",       // LOCK_VIOLATION, PIPE_BUSY, SHARING_VIOLATION
+        995 | 10004 => "ECANCELED",     // OPERATION_ABORTED, WSAEINTR
+        1113 => "ECHARSET",             // NO_UNICODE_TRANSLATION
+        1236 | 10053 => "ECONNABORTED", // CONNECTION_ABORTED, WSAECONNABORTED
+        1225 | 10061 => "ECONNREFUSED", // CONNECTION_REFUSED, WSAECONNREFUSED
+        64 | 10054 => "ECONNRESET",     // NETNAME_DELETED, WSAECONNRESET
+        183 | 80 => "EEXIST",           // ALREADY_EXISTS, FILE_EXISTS
+        998 | 10014 => "EFAULT",        // NOACCESS, WSAEFAULT
+        193 => "EFTYPE",                // BAD_EXE_FORMAT
+        1232 | 10065 => "EHOSTUNREACH", // HOST_UNREACHABLE, WSAEHOSTUNREACH
+        // INSUFFICIENT_BUFFER, INVALID_DATA, INVALID_PARAMETER, SYMLINK_NOT_SUPPORTED, WSAEINVAL,
+        // WSAEPFNOSUPPORT
+        122 | 13 | 87 | 1464 | 10022 | 10046 => "EINVAL",
+        // BEGINNING_OF_MEDIA, BUS_RESET, CRC, DEVICE_DOOR_OPEN, DEVICE_REQUIRES_CLEANING,
+        // DISK_CORRUPT, EOM_OVERFLOW, FILEMARK_DETECTED, GEN_FAILURE, INVALID_BLOCK_LENGTH,
+        // IO_DEVICE, NO_DATA_DETECTED, NO_SIGNAL_SENT, OPEN_FAILED, SETMARK_DETECTED,
+        // SIGNAL_REFUSED
+        1102 | 1111 | 23 | 1166 | 1165 | 1393 | 1129 | 1101 | 31 | 1106 | 1117 | 1104 | 205
+        | 110 | 1103 | 156 => "EIO",
+        10056 => "EISCONN",            // WSAEISCONN
+        1 => "EISDIR",                 // INVALID_FUNCTION
+        1921 => "ELOOP",               // CANT_RESOLVE_FILENAME
+        4 | 10024 => "EMFILE",         // TOO_MANY_OPEN_FILES, WSAEMFILE
+        10040 => "EMSGSIZE",           // WSAEMSGSIZE
+        111 | 206 => "ENAMETOOLONG",   // BUFFER_OVERFLOW, FILENAME_EXCED_RANGE
+        1231 | 10051 => "ENETUNREACH", // NETWORK_UNREACHABLE, WSAENETUNREACH
+        10055 => "ENOBUFS",            // WSAENOBUFS
+        // BAD_PATHNAME, DIRECTORY, ENVVAR_NOT_FOUND, FILE_NOT_FOUND, INVALID_NAME, INVALID_DRIVE,
+        // INVALID_REPARSE_DATA, MOD_NOT_FOUND, PATH_NOT_FOUND, WSAHOST_NOT_FOUND, WSANO_DATA
+        161 | 267 | 203 | 2 | 123 | 15 | 4392 | 126 | 3 | 11001 | 11004 => "ENOENT",
+        8 | 14 => "ENOMEM", // NOT_ENOUGH_MEMORY, OUTOFMEMORY
+        // CANNOT_MAKE, DISK_FULL, EA_TABLE_FULL, END_OF_MEDIA, HANDLE_DISK_FULL
+        82 | 112 | 277 | 1100 | 39 => "ENOSPC",
+        2250 | 10057 => "ENOTCONN",   // NOT_CONNECTED, WSAENOTCONN
+        145 => "ENOTEMPTY",           // DIR_NOT_EMPTY
+        10038 => "ENOTSOCK",          // WSAENOTSOCK
+        50 => "ENOTSUP",              // NOT_SUPPORTED
+        109 => "EOF",                 // BROKEN_PIPE
+        5 | 1314 => "EPERM",          // ACCESS_DENIED, PRIVILEGE_NOT_HELD
+        230 | 233 | 10058 => "EPIPE", // BAD_PIPE, PIPE_NOT_CONNECTED, WSAESHUTDOWN
+        10043 => "EPROTONOSUPPORT",   // WSAEPROTONOSUPPORT
+        19 => "EROFS",                // WRITE_PROTECT
+        10044 => "ESOCKTNOSUPPORT",   // WSAESOCKTNOSUPPORT
+        121 | 10060 => "ETIMEDOUT",   // SEM_TIMEOUT, WSAETIMEDOUT
+        17 => "EXDEV",                // NOT_SAME_DEVICE
         _ => return None,
     })
+}
+
+#[cfg(not(unix))]
+fn code_for_os_error(raw: i32) -> Option<&'static str> {
+    win32_code(raw)
 }
 
 /// The code for an error without an OS error number (made from an `ErrorKind`).
@@ -317,6 +349,32 @@ mod tests {
             (sys.code.as_str(), sys.errno, sys.message.as_str()),
             ("UNKNOWN", -4094, "custom failure")
         );
+    }
+
+    #[test]
+    fn windows_errors_translate_as_libuv_does() {
+        for (raw, code) in [
+            (2, "ENOENT"),
+            (3, "ENOENT"),
+            (267, "ENOENT"),
+            (4392, "ENOENT"),
+            (1464, "EINVAL"),
+            (87, "EINVAL"),
+            (1920, "EACCES"),
+            (5, "EPERM"),
+            (109, "EOF"),
+            (232, "EAGAIN"),
+            (1, "EISDIR"),
+            (193, "EFTYPE"),
+            (1113, "ECHARSET"),
+            (10054, "ECONNRESET"),
+        ] {
+            assert_eq!(win32_code(raw), Some(code), "{raw}");
+            assert!(message_for(code).is_some(), "{code}");
+        }
+        // Not in libuv's table: UV_UNKNOWN (readlink maps 4390 to EINVAL itself).
+        assert_eq!(win32_code(4390), None);
+        assert_eq!(win32_code(53), None);
     }
 
     #[test]
