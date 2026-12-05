@@ -11,7 +11,8 @@
 //   registerBuiltin(name, file)           - adds a built-in (file is relative to js/)
 //   builtinName(specifier), isBuiltin(name), builtinModules()
 //   Module                                - the CommonJS module class (`require('module')`)
-//   init(options)                         - { sources, internalRequire, cwd, windows }
+//   init(options)                         - { sources, internalRequire, internalCached, cwd,
+//                                           windows }
 //   runMain(filename), runEval(source)    - the entry points
 //   unsettledMain()                       - the main ES module's URL if its evaluation has not
 //                                           finished (top-level await), else null
@@ -51,20 +52,32 @@ const { codedError } = resolution;
 
 // name -> file under js/. Every name is found with or without `node:`, except PREFIX_ONLY ones.
 const BUILTINS = {
+  assert: 'node/assert.js',
+  'assert/strict': 'node/assert_strict.js',
   buffer: 'node/buffer.js',
+  events: 'node/events.js',
   module: 'node/module.js',
+  path: 'node/path.js',
+  querystring: 'node/querystring.js',
+  'path/posix': 'node/path_posix.js',
+  'path/win32': 'node/path_win32.js',
   string_decoder: 'node/string_decoder.js',
+  url: 'node/url.js',
+  util: 'node/util.js',
+  'util/types': 'node/util_types.js',
 };
 // Built-ins that need the `node:` prefix, as in Node.
 const PREFIX_ONLY = new Set(['sea', 'sqlite', 'test', 'test/reporters']);
 
 let sources;
 let internalRequire;
+let internalCached;
 
 // Called once by the bootstrap, before anything loads.
 function init(options) {
   sources = options.sources;
   internalRequire = options.internalRequire;
+  internalCached = options.internalCached;
   resolution.configure(options);
 }
 
@@ -99,6 +112,13 @@ function requireBuiltin(name) {
 function loadBuiltinFile(id, file) {
   const cached = builtinCache.get(id);
   if (cached) return cached.exports;
+  // A built-in the bootstrap already loaded as an internal module (node/events, for `process`)
+  // is that same instance.
+  const early = file === undefined ? undefined : internalCached(file.slice(0, -3));
+  if (early) {
+    builtinCache.set(id, early);
+    return early.exports;
+  }
   const source = file === undefined ? undefined : sources[file];
   if (typeof source !== 'string') throw codedError(Error, 'ERR_UNKNOWN_BUILTIN_MODULE', `No such built-in module: ${id}`);
   const module = { id, exports: {}, loaded: false };

@@ -1,6 +1,7 @@
 'use strict';
 
-// Event and EventTarget (the DOM Standard's, without a tree: an event reaches only its target).
+// Event, CustomEvent and EventTarget (the DOM Standard's, without a tree: an event reaches only
+// its target).
 // A listener that throws does not stop the others; its error is reported as an uncaught
 // exception on the next tick, as in Node.
 
@@ -173,9 +174,18 @@ function reportListenerError(err) {
   });
 }
 
+// The listeners of `type` on an EventTarget (node:events getEventListeners), and its brand check.
+let listenersOf;
+let isEventTarget;
+
 class EventTarget {
   // type -> [{ listener, capture, once, passive, removed }], in the order they were added.
   #listeners = new Map();
+
+  static {
+    listenersOf = (target, type) => (target.#listeners.get(`${type}`) || []).map((entry) => entry.listener);
+    isEventTarget = (value) => value !== null && typeof value === 'object' && #listeners in value;
+  }
 
   addEventListener(type, listener, options = undefined) {
     if (arguments.length < 2) throw missingArgs(arguments.length === 0 ? 'type' : 'listener');
@@ -237,9 +247,27 @@ class EventTarget {
   }
 }
 
+class CustomEvent extends Event {
+  #detail;
+
+  constructor(type, options = undefined) {
+    if (arguments.length === 0) throw missingArgs('type');
+    super(type, options);
+    this.#detail = options?.detail ?? null;
+  }
+
+  get detail() {
+    return this.#detail;
+  }
+
+  get [Symbol.toStringTag]() {
+    return 'CustomEvent';
+  }
+}
+
 // An event the platform fires (isTrusted), such as AbortSignal's 'abort'.
 function trustedEvent(type) {
   return markTrusted(new Event(type));
 }
 
-module.exports = { Event, EventTarget, trustedEvent };
+module.exports = { Event, EventTarget, CustomEvent, trustedEvent, listenersOf, isEventTarget };

@@ -13,12 +13,12 @@
 //   emitBeforeExit(), emitExit(unsettledMain)
 //                                 - when the loop is empty; emitExit returns the exit code.
 //
-// The event methods (`on`, `once`, `emit`, ...) are a small EventEmitter until node:events
-// arrives.
+// `process` is an EventEmitter (node:events).
 
 const { ops } = internal;
 const { formatStack, fromOpError, invalidArgType, invalidArgInstance, outOfRange } = require('internal/errors');
-const { inspect } = require('internal/console');
+const { inspect } = require('internal/util/inspect');
+const EventEmitter = require('node/events');
 const { normalizeEncoding, encodeString } = require('internal/web/text');
 
 const info = ops.processInfo();
@@ -28,129 +28,6 @@ const NODE_VERSION = 'v24.22.3';
 const kGenericUserError = 1;
 const kExceptionInFatalExceptionHandler = 7;
 const kUnsettledTopLevelAwait = 13;
-
-// --- A small EventEmitter -------------------------------------------------------------------
-
-const kEvents = Symbol('kEvents');
-
-function eventList(emitter, type, create) {
-  let events = emitter[kEvents];
-  if (events === undefined) {
-    if (!create) return undefined;
-    events = new Map();
-    Object.defineProperty(emitter, kEvents, { value: events });
-  }
-  let list = events.get(type);
-  if (list === undefined && create) {
-    list = [];
-    events.set(type, list);
-  }
-  return list;
-}
-
-function validateListener(listener) {
-  if (typeof listener !== 'function') throw invalidArgType('listener', 'function', listener);
-}
-
-class EventEmitter {
-  on(type, listener) {
-    validateListener(listener);
-    eventList(this, type, true).push({ listener, once: false });
-    return this;
-  }
-
-  addListener(type, listener) {
-    return this.on(type, listener);
-  }
-
-  prependListener(type, listener) {
-    validateListener(listener);
-    eventList(this, type, true).unshift({ listener, once: false });
-    return this;
-  }
-
-  once(type, listener) {
-    validateListener(listener);
-    eventList(this, type, true).push({ listener, once: true });
-    return this;
-  }
-
-  prependOnceListener(type, listener) {
-    validateListener(listener);
-    eventList(this, type, true).unshift({ listener, once: true });
-    return this;
-  }
-
-  removeListener(type, listener) {
-    const list = eventList(this, type, false);
-    if (list !== undefined) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        if (list[i].listener === listener) {
-          list.splice(i, 1);
-          break;
-        }
-      }
-    }
-    return this;
-  }
-
-  off(type, listener) {
-    return this.removeListener(type, listener);
-  }
-
-  removeAllListeners(type) {
-    const events = this[kEvents];
-    if (events !== undefined) {
-      if (type === undefined) events.clear();
-      else events.delete(type);
-    }
-    return this;
-  }
-
-  emit(type, ...args) {
-    const list = eventList(this, type, false);
-    if (list === undefined || list.length === 0) {
-      if (type === 'error') throw args[0] instanceof Error ? args[0] : new Error(`Unhandled error. (${args[0]})`);
-      return false;
-    }
-    for (const entry of [...list]) {
-      if (entry.once) {
-        const i = list.indexOf(entry);
-        if (i < 0) continue;
-        list.splice(i, 1);
-      }
-      Reflect.apply(entry.listener, this, args);
-    }
-    return true;
-  }
-
-  listeners(type) {
-    const list = eventList(this, type, false);
-    return list === undefined ? [] : list.map((entry) => entry.listener);
-  }
-
-  rawListeners(type) {
-    return this.listeners(type);
-  }
-
-  listenerCount(type) {
-    const list = eventList(this, type, false);
-    return list === undefined ? 0 : list.length;
-  }
-
-  eventNames() {
-    const events = this[kEvents];
-    return events === undefined ? [] : [...events].filter(([, list]) => list.length > 0).map(([type]) => type);
-  }
-
-  setMaxListeners() {
-    return this;
-  }
-
-  getMaxListeners() {
-    return 10;
-  }
-}
 
 // --- The process object ---------------------------------------------------------------------
 

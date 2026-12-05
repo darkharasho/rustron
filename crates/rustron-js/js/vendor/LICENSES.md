@@ -10,3 +10,26 @@ esbuild bundle and starts with the licences of the packages in it.
 | `ieee754` | 1.2.1 | BSD-3-Clause | `js/vendor/buffer.js` |
 | `safe-buffer` | 5.2.1 | MIT | `js/vendor/string_decoder.js` |
 | `string_decoder` | 1.3.0 | MIT | `js/vendor/string_decoder.js` |
+
+## Adapted from Node.js
+
+These files are adapted from Node.js v24.22.3 (`lib/`), MIT licence (Copyright Node.js
+contributors). Each starts with the MIT header of its Node file (Node's own, or the older Joyent
+or narwhal.js one it carries) and a note saying what changed.
+
+| File | From |
+|---|---|
+| `js/internal/primordials.js` | `lib/internal/per_context/primordials.js` |
+| `js/internal/constants.js` | `lib/internal/constants.js` |
+| `js/internal/querystring.js` | `lib/internal/querystring.js` |
+| `js/internal/util/inspect.js` | `lib/internal/util/inspect.js` |
+| `js/internal/util/comparisons.js` | `lib/internal/util/comparisons.js` |
+| `js/internal/validators.js` | part of `lib/internal/validators.js` |
+| `js/internal/assert/assertion_error.js` | part of `lib/internal/assert/assertion_error.js` |
+| `js/internal/errors.js` (the `codes` section) | part of `lib/internal/errors.js` |
+| `js/node/assert.js` | `lib/assert.js` |
+| `js/node/events.js` | `lib/events.js` |
+| `js/node/path.js` | `lib/path.js` |
+| `js/node/querystring.js` | `lib/querystring.js` |
+| `js/node/url.js` | `lib/url.js` and part of `lib/internal/url.js` |
+| `js/node/util.js` | parts of `lib/util.js` and `lib/internal/util.js` |

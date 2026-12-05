@@ -12,6 +12,8 @@ const { normalizeEncoding, encodeString } = require('internal/web/text');
 const { atob, btoa } = require('internal/web/base64');
 
 const { Buffer } = vendored;
+// The bundler renamed the function (`Buffer2`).
+Object.defineProperty(Buffer, 'name', { value: 'Buffer' });
 
 function unknownEncoding(encoding) {
   return coded(TypeError, 'ERR_UNKNOWN_ENCODING', `Unknown encoding: ${encoding}`);
@@ -173,6 +175,32 @@ Buffer.byteLength = function byteLength(string, encoding) {
 
 Buffer.isEncoding = function isEncoding(encoding) {
   return typeof encoding === 'string' && encoding.length !== 0 && normalizeEncoding(encoding) !== undefined;
+};
+
+// Node's util.inspect output: `<Buffer 68 69 ... 10 more bytes>`, then any extra own properties.
+const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom');
+Buffer.prototype[customInspectSymbol] = function inspect(recurseTimes, ctx) {
+  const max = module.exports.INSPECT_MAX_BYTES;
+  const actualMax = Math.min(max, this.length);
+  const remaining = this.length - max;
+  let str = ops.textDecode(this.subarray(0, actualMax), 'hex').replace(/(.{2})/g, '$1 ').trim();
+  if (remaining > 0) str += ` ... ${remaining} more byte${remaining > 1 ? 's' : ''}`;
+  if (ctx) {
+    let extras = false;
+    const obj = { __proto__: null };
+    for (const key of Reflect.ownKeys(this)) {
+      if (typeof key === 'string' && /^(0|[1-9][0-9]*)$/.test(key)) continue;
+      if (!ctx.showHidden && !Object.prototype.propertyIsEnumerable.call(this, key)) continue;
+      extras = true;
+      obj[key] = this[key];
+    }
+    if (extras) {
+      if (this.length !== 0) str += ', ';
+      const { inspect } = require('internal/util/inspect');
+      str += inspect(obj, { ...ctx, breakLength: Infinity, compact: true }).slice(27, -2);
+    }
+  }
+  return `<${this.constructor.name} ${str}>`;
 };
 
 // SpiderMonkey's longest string.

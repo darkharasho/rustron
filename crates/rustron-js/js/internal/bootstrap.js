@@ -18,17 +18,10 @@
 (function bootstrap(ops, sources) {
   'use strict';
 
-  const uncurryThis = (fn) => (thisArg, ...args) => Reflect.apply(fn, thisArg, args);
-
-  // Built-ins captured before user code can replace them.
-  const primordials = Object.freeze({
-    ObjectKeys: Object.keys,
-    ObjectPrototypeHasOwnProperty: uncurryThis(Object.prototype.hasOwnProperty),
-    JSONParse: JSON.parse,
-    JSONStringify: JSON.stringify,
-    // SpiderMonkey's (non-standard) internal error class.
-    InternalError: globalThis.InternalError,
-  });
+  // Built-ins captured before user code can replace them, named as in Node
+  // (internal/primordials.js).
+  const primordials = {};
+  ops.compileFunction(sources['internal/primordials.js'], 'node:internal/primordials', ['primordials'])(primordials);
 
   // What internal modules and built-ins get as `internal`.
   const internal = { ops, errors: undefined, primordials };
@@ -66,6 +59,8 @@
     });
   }
 
+  // `global`, as in Node: writable, enumerable and configurable.
+  defineValue('global', globalThis, true);
   defineValue('console', internalRequire('internal/console').console, false);
 
   // Writable, enumerable and configurable, as in Node, so fake-timer libraries can replace them.
@@ -92,6 +87,7 @@
   defineValue('URLSearchParams', web.url.URLSearchParams, false);
   defineValue('Event', web.events.Event, false);
   defineValue('EventTarget', web.events.EventTarget, false);
+  defineValue('CustomEvent', web.events.CustomEvent, false);
   defineValue('AbortController', web.abort.AbortController, false);
   defineValue('AbortSignal', web.abort.AbortSignal, false);
   defineValue('DOMException', internalRequire('internal/web/dom_exception').DOMException, false);
@@ -104,7 +100,7 @@
   Object.defineProperty(globalThis, 'crypto', { get: () => crypto, enumerable: true, configurable: true });
 
   function runMain({ kind, filename, source, cwd, windows }) {
-    loader.init({ sources, internalRequire, cwd, windows });
+    loader.init({ sources, internalRequire, internalCached: (id) => cache.get(id), cwd, windows });
     if (kind === 'eval') {
       loader.runEval(source);
     } else {

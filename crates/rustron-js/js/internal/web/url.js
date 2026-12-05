@@ -23,6 +23,8 @@ let setParamsQuery;
 // Set by URL: sets the query of a URL from its URLSearchParams ('' for none).
 let setUrlQuery;
 
+const kInspect = Symbol.for('nodejs.util.inspect.custom');
+
 class URL {
   #parts;
   #searchParams = null;
@@ -157,6 +159,17 @@ class URL {
 
   get [Symbol.toStringTag]() {
     return 'URL';
+  }
+
+  // Node's util.inspect output: `URL { href: ..., ..., hash: ... }`.
+  [kInspect](depth, opts, inspect) {
+    if (typeof depth === 'number' && depth < 0) return this;
+    const constructor = constructorOf(this) || URL;
+    const obj = { __proto__: { constructor } };
+    for (const key of ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'searchParams', 'hash']) {
+      obj[key] = this[key];
+    }
+    return `${constructor.name} ${inspect(obj, opts)}`;
   }
 }
 
@@ -308,6 +321,30 @@ class URLSearchParams {
   get [Symbol.toStringTag]() {
     return 'URLSearchParams';
   }
+
+  // Node's util.inspect output: `URLSearchParams { 'a' => '1', 'b' => '2' }`.
+  [kInspect](recurseTimes, ctx, inspect) {
+    if (typeof recurseTimes === 'number' && recurseTimes < 0) return ctx.stylize('[Object]', 'special');
+    const separator = ', ';
+    const innerOpts = { ...ctx };
+    if (recurseTimes !== null) innerOpts.depth = recurseTimes - 1;
+    const output = this.#list.map(([name, value]) => `${inspect(name, innerOpts)} => ${inspect(value, innerOpts)}`);
+    let length = -separator.length;
+    for (const entry of output) length += entry.replace(/\u001b\[\d\d?m/g, '').length + separator.length;
+    if (length > ctx.breakLength) return `${this.constructor.name} {\n  ${output.join(',\n  ')} }`;
+    if (output.length) return `${this.constructor.name} { ${output.join(separator)} }`;
+    return `${this.constructor.name} {}`;
+  }
+}
+
+// The nearest named constructor on the prototype chain (Node's getConstructorOf).
+function constructorOf(obj) {
+  while (obj) {
+    const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+    if (descriptor !== undefined && typeof descriptor.value === 'function' && descriptor.value.name !== '') return descriptor.value;
+    obj = Object.getPrototypeOf(obj);
+  }
+  return null;
 }
 
 module.exports = { URL, URLSearchParams };

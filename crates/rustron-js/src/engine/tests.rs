@@ -428,3 +428,35 @@ fn structured_clone_copies_and_reports_data_clone_errors() {
         ])
     );
 }
+
+#[test]
+fn builtin_class_reads_internal_slots() {
+    let out = run(
+        "(ops) => () => [1, {}, [], new Map(), new Set(), Promise.resolve(), new TypeError(), \
+         (function () { return arguments; })(), new Number(1), Object(1n), new Map().keys(), \
+         /x/, new Date(), () => {}, new ArrayBuffer(1), Object.create(Map.prototype)] \
+         .map((v) => String(ops.builtinClass(v)))",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    let names = [
+        "undefined",
+        "Object",
+        "Array",
+        "Map",
+        "Set",
+        "Promise",
+        "Error",
+        "Arguments",
+        "Number",
+        "BigInt",
+        "MapIterator",
+        "RegExp",
+        "Date",
+        "Function",
+        "ArrayBuffer",
+        // A Map prototype is not a Map.
+        "Object",
+    ];
+    assert_eq!(out, OpValue::Array(names.iter().map(|n| s(n)).collect()));
+}

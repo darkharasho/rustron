@@ -79,4 +79,247 @@ function outOfRange(name, range, value) {
   return coded(RangeError, 'ERR_OUT_OF_RANGE', `The value of "${name}" is out of range. It must be ${range}. Received ${received}`);
 }
 
-module.exports = { fromOpError, formatStack, coded, invalidArgType, invalidArgInstance, outOfRange };
+// --- Node's coded errors (lib/internal/errors.js) --------------------------------------------
+//
+// The messages and determineSpecificType are adapted from Node v24.22.3 lib/internal/errors.js
+// (MIT, Copyright Node.js contributors; see js/vendor/LICENSES.md).
+//
+// `new codes.ERR_X(...args)`: an error of the code's class whose message is built from the
+// arguments as Node builds it, with `code` as an own property and `String(err)` being
+// `Name [ERR_X]: message`. A code with more than one class has the others as properties
+// (`codes.ERR_INVALID_ARG_VALUE.RangeError`).
+
+const codes = {};
+
+// Set on the errors made from `codes`.
+const kIsNodeError = Symbol('kIsNodeError');
+
+let lazyInspect;
+function inspect(value, options) {
+  lazyInspect ??= require('internal/util/inspect').inspect;
+  return lazyInspect(value, options);
+}
+
+function makeNodeError(Base, key, message) {
+  class NodeError extends Base {
+    constructor(...args) {
+      super();
+      Object.defineProperty(this, 'message', {
+        value: typeof message === 'function' ? Reflect.apply(message, this, args) : formatMessage(message, args),
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      });
+      this.code = key;
+      // The stack starts at the caller, as V8's does for Node's errors.
+      Error.captureStackTrace?.(this, new.target);
+    }
+
+    get [kIsNodeError]() {
+      return true;
+    }
+
+    toString() {
+      return `${this.name} [${key}]: ${this.message}`;
+    }
+  }
+  // Instances show as the base class (`TypeError`), as in Node.
+  Object.defineProperty(NodeError.prototype, 'name', { value: Base.name, enumerable: false, writable: true, configurable: true });
+  Object.defineProperty(NodeError, 'name', { value: Base.name });
+  return NodeError;
+}
+
+function formatMessage(message, args) {
+  let i = 0;
+  return message.replace(/%[sd]/g, () => String(args[i++]));
+}
+
+function E(key, message, Base, ...others) {
+  codes[key] = makeNodeError(Base, key, message);
+  for (const Other of others) codes[key][Other.name] = makeNodeError(Other, key, message);
+}
+
+const kTypes = ['string', 'function', 'number', 'object', 'Function', 'Object', 'boolean', 'bigint', 'symbol'];
+const classRegExp = /^[A-Z][a-zA-Z0-9]*$/;
+
+function formatList(array, type = 'and') {
+  switch (array.length) {
+    case 0:
+      return '';
+    case 1:
+      return `${array[0]}`;
+    case 2:
+      return `${array[0]} ${type} ${array[1]}`;
+    case 3:
+      return `${array[0]}, ${array[1]}, ${type} ${array[2]}`;
+    default:
+      return `${array.slice(0, -1).join(', ')}, ${type} ${array[array.length - 1]}`;
+  }
+}
+
+// Node's description of a received value: `type string ('x')`, `an instance of Foo`, ...
+function determineSpecificType(value) {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  const type = typeof value;
+  switch (type) {
+    case 'bigint':
+      return `type bigint (${value}n)`;
+    case 'number':
+      if (value === 0) return 1 / value === -Infinity ? 'type number (-0)' : 'type number (0)';
+      return `type number (${value})`;
+    case 'boolean':
+      return value ? 'type boolean (true)' : 'type boolean (false)';
+    case 'symbol':
+      return `type symbol (${String(value)})`;
+    case 'function':
+      return `function ${value.name}`;
+    case 'object': {
+      const name = value.constructor?.name;
+      if (typeof name === 'string' && name !== '') return `an instance of ${name}`;
+      return `${inspect(value, { depth: -1 })}`;
+    }
+    case 'string':
+      if (value.length > 28) value = `${value.slice(0, 25)}...`;
+      if (value.indexOf("'") === -1) return `type string ('${value}')`;
+      return `type string (${JSON.stringify(value)})`;
+    default: {
+      let shown = inspect(value, { colors: false });
+      if (shown.length > 28) shown = `${shown.slice(0, 25)}...`;
+      return `type ${type} (${shown})`;
+    }
+  }
+}
+
+function addNumericalSeparator(val) {
+  let res = '';
+  let i = val.length;
+  const start = val[0] === '-' ? 1 : 0;
+  for (; i >= start + 4; i -= 3) res = `_${val.slice(i - 3, i)}${res}`;
+  return `${val.slice(0, i)}${res}`;
+}
+
+E('ERR_AMBIGUOUS_ARGUMENT', 'The "%s" argument is ambiguous. %s', TypeError);
+E('ERR_FALSY_VALUE_REJECTION', function (reason) {
+  this.reason = reason;
+  return 'Promise was rejected with falsy value';
+}, Error);
+E('ERR_INVALID_ARG_TYPE', (name, expected, actual) => {
+  if (!Array.isArray(expected)) expected = [expected];
+  let msg = 'The ';
+  if (name.endsWith(' argument')) {
+    msg += `${name} `;
+  } else {
+    msg += `"${name}" ${name.includes('.') ? 'property' : 'argument'} `;
+  }
+  msg += 'must be ';
+  const types = [];
+  const instances = [];
+  const other = [];
+  for (const value of expected) {
+    if (kTypes.includes(value)) types.push(value.toLowerCase());
+    else if (classRegExp.test(value)) instances.push(value);
+    else other.push(value);
+  }
+  if (instances.length > 0) {
+    const pos = types.indexOf('object');
+    if (pos !== -1) {
+      types.splice(pos, 1);
+      instances.push('Object');
+    }
+  }
+  if (types.length > 0) {
+    msg += `${types.length > 1 ? 'one of type' : 'of type'} ${formatList(types, 'or')}`;
+    if (instances.length > 0 || other.length > 0) msg += ' or ';
+  }
+  if (instances.length > 0) {
+    msg += `an instance of ${formatList(instances, 'or')}`;
+    if (other.length > 0) msg += ' or ';
+  }
+  if (other.length > 0) {
+    if (other.length > 1) {
+      msg += `one of ${formatList(other, 'or')}`;
+    } else {
+      if (other[0].toLowerCase() !== other[0]) msg += 'an ';
+      msg += `${other[0]}`;
+    }
+  }
+  return `${msg}. Received ${determineSpecificType(actual)}`;
+}, TypeError);
+E('ERR_INVALID_ARG_VALUE', (name, value, reason = 'is invalid') => {
+  let inspected = inspect(value);
+  if (inspected.length > 128) inspected = `${inspected.slice(0, 128)}...`;
+  return `The ${name.includes('.') ? 'property' : 'argument'} '${name}' ${reason}. Received ${inspected}`;
+}, TypeError, RangeError);
+E('ERR_INVALID_FILE_URL_HOST', 'File URL host must be "localhost" or empty on %s', TypeError);
+E('ERR_INVALID_FILE_URL_PATH', function (reason, input) {
+  this.input = input;
+  return `File URL path ${reason}`;
+}, TypeError);
+E('ERR_INVALID_RETURN_VALUE', (input, name, value) =>
+  `Expected ${input} to be returned from the "${name}" function but got ${determineSpecificType(value)}.`, TypeError, RangeError);
+E('ERR_INVALID_THIS', 'Value of "this" must be of type %s', TypeError);
+E('ERR_INVALID_URL', function (input, base = null) {
+  this.input = input;
+  if (base != null) this.base = base;
+  return 'Invalid URL';
+}, TypeError);
+E('ERR_INVALID_URL_SCHEME', (expected) => {
+  if (typeof expected === 'string') expected = [expected];
+  const res = expected.length === 2 ? `one of scheme ${expected[0]} or ${expected[1]}` : `of scheme ${expected[0]}`;
+  return `The URL must be ${res}`;
+}, TypeError);
+E('ERR_INVALID_URI', 'URI malformed', URIError);
+E('ERR_METHOD_NOT_IMPLEMENTED', 'The %s method is not implemented', Error);
+E('ERR_MISSING_ARGS', (...args) => {
+  const len = args.length;
+  const wrap = (a) => `"${a}"`;
+  args = args.map((a) => (Array.isArray(a) ? a.map(wrap).join(' or ') : wrap(a)));
+  return `The ${formatList(args)} argument${len > 1 ? 's' : ''} must be specified`;
+}, TypeError);
+E('ERR_OUT_OF_RANGE', (str, range, input, replaceDefaultBoolean = false) => {
+  let msg = replaceDefaultBoolean ? str : `The value of "${str}" is out of range.`;
+  let received;
+  if (Number.isInteger(input) && Math.abs(input) > 2 ** 32) {
+    received = addNumericalSeparator(String(input));
+  } else if (typeof input === 'bigint') {
+    received = String(input);
+    if (input > 2n ** 32n || input < -(2n ** 32n)) received = addNumericalSeparator(received);
+    received += 'n';
+  } else {
+    received = inspect(input);
+  }
+  msg += ` It must be ${range}. Received ${received}`;
+  return msg;
+}, RangeError);
+E('ERR_UNHANDLED_ERROR', (err = undefined) => {
+  const msg = 'Unhandled error.';
+  if (err === undefined) return msg;
+  return `${msg} (${err})`;
+}, Error);
+
+// Node's AbortError (not the DOMException of the same name).
+class AbortError extends Error {
+  constructor(message = 'The operation was aborted', options = undefined) {
+    if (options !== undefined && typeof options !== 'object') {
+      throw new codes.ERR_INVALID_ARG_TYPE('options', 'Object', options);
+    }
+    super(message, options);
+    this.code = 'ABORT_ERR';
+    this.name = 'AbortError';
+  }
+}
+
+module.exports = {
+  fromOpError,
+  formatStack,
+  coded,
+  invalidArgType,
+  invalidArgInstance,
+  outOfRange,
+  codes,
+  kIsNodeError,
+  AbortError,
+  determineSpecificType,
+  formatList,
+};

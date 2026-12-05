@@ -7,7 +7,10 @@
 //!   the URL `href`. Setters ignore values they cannot use, as the standard says; only an invalid
 //!   `href` gives `null`;
 //! - `urlSearchParse(query)`: `application/x-www-form-urlencoded` parsing, as `[name, value]` pairs;
-//! - `urlSearchSerialize(pairs)`: the inverse.
+//! - `urlSearchSerialize(pairs)`: the inverse;
+//! - `urlDomainToASCII(domain)`, `urlDomainToUnicode(domain)`: the domain as a URL host (ASCII,
+//!   or with its punycode labels decoded), or `''` if it is not a valid host, as Node's
+//!   `url.domainToASCII`/`url.domainToUnicode`.
 
 use url::{form_urlencoded, quirks, Url};
 
@@ -18,6 +21,28 @@ pub(super) fn register(registry: &mut OpRegistry) {
     registry.sync("urlSet", set);
     registry.sync("urlSearchParse", search_parse);
     registry.sync("urlSearchSerialize", search_serialize);
+    registry.sync("urlDomainToASCII", |_, args| domain(args, false));
+    registry.sync("urlDomainToUnicode", |_, args| domain(args, true));
+}
+
+/// Node's rule: the domain set as the hostname of `ws://x`; `''` if that fails.
+fn domain(args: Vec<OpValue>, unicode: bool) -> Result<OpValue, OpError> {
+    let Some(OpValue::String(domain)) = args.first() else {
+        return Err(bad_args("urlDomainTo*(domain: string)"));
+    };
+    if domain.is_empty() {
+        return Ok(OpValue::String(String::new()));
+    }
+    let mut url = Url::parse("ws://x").expect("a valid URL");
+    if quirks::set_hostname(&mut url, domain).is_err() {
+        return Ok(OpValue::String(String::new()));
+    }
+    let host = quirks::hostname(&url).to_owned();
+    Ok(OpValue::String(if unicode {
+        idna::domain_to_unicode(&host).0
+    } else {
+        host
+    }))
 }
 
 fn bad_args(usage: &str) -> OpError {

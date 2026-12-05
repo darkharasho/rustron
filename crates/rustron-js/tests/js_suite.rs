@@ -43,6 +43,7 @@ js_areas! {
     loop_ => "loop",
     modules,
     globals,
+    std,
 }
 
 #[derive(Debug, Default)]
