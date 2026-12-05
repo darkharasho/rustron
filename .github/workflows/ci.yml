@@ -1,4 +1,4 @@
-# Rustron M1 CI: build, test and package on Linux and Windows.
+# Rustron CI: build, test and package on Linux and Windows.
 #
 # Linux runs on a self-hosted runner (the maintainer's dev machine, labels self-hosted/Linux/X64/rustron).
 # The 16 GB GitHub-hosted Linux runner was lost mid-way through the Servo build on five runs, with
@@ -19,7 +19,8 @@
 #     installer and media, not needed here.
 #   - Toolchain: rust-toolchain.toml (copy of Servo's, 1.99.1) is honoured by rustup.
 #
-# Release: pushing a v* tag signs the Windows files with Azure Artifact Signing (account
+# Release: the zips hold rustron-host, rustron-bench and rustron-node (plus ANGLE's DLLs on
+# Windows). Pushing a v* tag signs the Windows files with Azure Artifact Signing (account
 # darkharasho-signing, profile public-trust; secrets AZURE_TENANT_ID/CLIENT_ID/CLIENT_SECRET), checks
 # each signature is Valid, and the release job attaches both zips to the tag's GitHub release.
 # Signature checks never print the signer: it is a personal name.
@@ -144,6 +145,20 @@ jobs:
           RUSTRON_REQUIRE_NODE: "1"
         run: cargo test -p rustron-js --release
 
+      # Node's own tests for the built-ins (tests/node-parallel/list.txt) on rustron-node, which the
+      # test step above built.
+      - name: Node conformance subset (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          nice -n 19 cargo build --release -p rustron-js --bin rustron-node -j 4
+          nice -n 19 node tests/node-parallel/run.mjs --runtime target/release/rustron-node
+
+      - name: Node conformance subset (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release -p rustron-js --bin rustron-node
+          node tests/node-parallel/run.mjs --runtime target/release/rustron-node.exe
+
       # rustron-node.exe (built by the test step above) for running HML's tests on a Windows machine
       # without a Rust toolchain (tools/hml-tests). Uploaded even if a test failed, to debug it there.
       - name: Upload rustron-node (Windows)
@@ -158,14 +173,16 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude rustron-js --release  # release: shares one Servo compile with the build step below
 
+      # rustron-js builds rustron-node (already built by the steps above).
       - name: Build release
-        run: cargo build --release -p rustron-host -p rustron-bench
+        run: cargo build --release -p rustron-host -p rustron-bench -p rustron-js
 
       - name: Collect artifact
         shell: bash
         run: |
           rm -rf dist && mkdir -p dist
-          cp "target/release/rustron-host${{ matrix.exe }}" "target/release/rustron-bench${{ matrix.exe }}" dist/
+          cp "target/release/rustron-host${{ matrix.exe }}" "target/release/rustron-bench${{ matrix.exe }}" \
+             "target/release/rustron-node${{ matrix.exe }}" dist/
           # Windows renders through ANGLE (servo `no-wgl`); its EGL/GLES DLLs must sit next to the exe,
           # or the window runner panics with "egl function was not loaded". Headless tests don't load them.
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -210,8 +227,10 @@ jobs:
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
+          $expected = @('libEGL.dll', 'libGLESv2.dll', 'rustron-bench.exe', 'rustron-host.exe', 'rustron-node.exe')
           $files = Get-ChildItem dist -Include *.exe,*.dll -Recurse
-          if ($files.Count -ne 4) { Write-Error "Expected 4 files in dist/, found $($files.Count)"; exit 1 }
+          $names = @($files | ForEach-Object { $_.Name } | Sort-Object)
+          if (Compare-Object $names $expected) { Write-Error "Expected $($expected -join ', ') in dist/, found $($names -join ', ')"; exit 1 }
           foreach ($f in $files) {
             $sig = Get-AuthenticodeSignature $f.FullName
             Write-Host "$($f.Name): $($sig.Status)"
@@ -221,7 +240,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rustron-m1-${{ matrix.name }}
+          name: rustron-${{ matrix.name }}
           path: dist/
           if-no-files-found: error
 
@@ -242,7 +261,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           for os in linux windows; do
-            (cd "artifacts/rustron-m1-$os" && chmod +x rustron-host* rustron-bench* && zip -q -r "$GITHUB_WORKSPACE/rustron-$TAG-$os-x86_64.zip" .)
+            (cd "artifacts/rustron-$os" && chmod +x rustron-host* rustron-bench* rustron-node* && zip -q -r "$GITHUB_WORKSPACE/rustron-$TAG-$os-x86_64.zip" .)
           done
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --verify-tag --title "$TAG" --notes "Built by CI from $TAG."

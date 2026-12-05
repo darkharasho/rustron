@@ -3,3 +3,4 @@ bench/fixtures/
 /results/
 .superpowers/
 node_modules/
+tests/node-parallel/.tmp.*
