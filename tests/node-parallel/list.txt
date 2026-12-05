@@ -21,9 +21,7 @@ test-buffer-zero-fill-cli.js
 test-buffer-zero-fill-reset.js
 test-buffer-zero-fill.js
 test-child-process-execFile-promisified-abortController.js
-test-child-process-execfile-maxbuf.js
 test-child-process-spawn-controller.js
-test-child-process-spawn-event.js
 test-child-process-spawn-timeout-kill-signal.js
 test-child-process-spawn-windows-batch-file.js
 test-child-process-spawnsync-args.js
@@ -70,7 +68,6 @@ test-fs-promises-file-handle-write.js
 test-fs-promises-readfile-empty.js
 test-fs-read-empty-buffer.js
 test-fs-read-file-assert-encoding.js
-test-fs-read-file-sync-hostname.js
 test-fs-read-offset-null.js
 test-fs-read-type.js
 test-fs-read-zero-length.js
@@ -108,7 +105,6 @@ test-net-listen-close-server.js
 test-net-listen-error.js
 test-net-listening.js
 test-net-pause-resume-connecting.js
-test-net-pipe-with-long-path.js
 test-net-remote-address.js
 test-net-server-call-listen-multiple-times.js
 test-net-server-close-before-calling-lookup-callback.js

@@ -8,6 +8,7 @@
 #   engine: <what>     depends on V8-specific behaviour (an error message or class) that
 #                      SpiderMonkey has differently
 #   layout: <what>     depends on where the file sits in Node's source tree
+#   platform: <what>   assumes a program Windows doesn't have (fails under Node on Windows too)
 #   bug: <what>        a known Rustron bug, not fixed in M2 (docs/results/2026-12-m2-conformance.md)
 #
 # Only the files in list.txt are vendored (in parallel/).
@@ -59,11 +60,13 @@ test-buffer-writedouble.js                                                     b
 test-buffer-writefloat.js                                                      bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
 test-buffer-writeint.js                                                        bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
 test-buffer-writeuint.js                                                       bug: buf.write* checks follow buffer@6, not Node (no ERR_OUT_OF_RANGE/ERR_INVALID_ARG_TYPE)
+test-child-process-execfile-maxbuf.js                                          platform: runs 'echo', which Windows has only as a cmd.exe builtin (fails under Node on Windows too)
 test-child-process-execfile.js                                                 common: expectWarning
 test-child-process-execfilesync-maxbuf.js                                      out of scope: util.getSystemErrorName
 test-child-process-spawn-args.mjs                                              common: index.mjs
 test-child-process-spawn-argv0.js                                              common: invalidArgTypeHelper
 test-child-process-spawn-error.js                                              out of scope: util.getSystemErrorName
+test-child-process-spawn-event.js                                              platform: spawns 'echo', which Windows has only as a cmd.exe builtin (fails under Node on Windows too)
 test-child-process-spawn-shell.js                                              common: expectWarning
 test-child-process-spawn-timeout-clear-on-error.js                             common: child_process
 test-child-process-spawn-typeerror.js                                          out of scope: child_process.fork
@@ -249,6 +252,7 @@ test-fs-promises-write-optional-params.js                                      c
 test-fs-promises-writefile.js                                                  out of scope: fs.promises.writeFile with a stream (Readable) as data
 test-fs-promises.js                                                            common: canCreateSymLink
 test-fs-promisified.js                                                         common: tmpdir.resolve
+test-fs-read-file-sync-hostname.js                                             common: skip (on Windows)
 test-fs-read-file-sync.js                                                      common: tmpdir.resolve
 test-fs-read-optional-params.js                                                common: mustNotMutateObjectDeep
 test-fs-read-position-validation.mjs                                           common: index.mjs
@@ -544,6 +548,7 @@ test-net-persistent-nodelay.js                                                 i
 test-net-persistent-ref-unref.js                                               internals
 test-net-pingpong.js                                                           common: PIPE
 test-net-pipe-connect-errors.js                                                common: isIBMi
+test-net-pipe-with-long-path.js                                                common: skip (on Windows)
 test-net-reconnect.js                                                          bug: socket.connect() on a closed socket (reconnect) throws
 test-net-remote-address-port.js                                                common: localhostIPv4
 test-net-reuseport.js                                                          common: net
