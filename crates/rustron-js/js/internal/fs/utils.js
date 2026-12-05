@@ -98,9 +98,14 @@ function callAsync(name, ...args) {
 
 // Calls back `cb(err)` or `cb(null, map(result))` in a later tick, so a throwing callback is an
 // uncaught exception, as in Node.
+// As in Node, a call with no result (undefined) calls back with the error argument only.
 function callback(promise, cb, map = (v) => v) {
   promise.then(
-    (result) => process.nextTick(cb, null, map(result)),
+    (result) => {
+      const value = map(result);
+      if (value === undefined) process.nextTick(cb, null);
+      else process.nextTick(cb, null, value);
+    },
     (err) => process.nextTick(cb, err),
   );
 }
