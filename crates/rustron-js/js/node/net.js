@@ -291,7 +291,10 @@ class Server extends EventEmitter {
     if (options.path !== undefined) {
       target = { kind: 'ipc', path: String(options.path) };
     } else {
-      const port = options.port === undefined || options.port === null ? 0 : toPort(options.port, 'options.port');
+      // listen(), listen(cb) and listen(null) take a random port.
+      const port = typeof args[0] === 'function' || options.port === undefined || options.port === null ?
+        0 :
+        toPort(options.port, 'options.port');
       target = { kind: 'tcp', port };
       if (options.host) target.host = String(options.host);
     }
