@@ -136,6 +136,10 @@ function read(fd, buffer, offsetOrOptions, length, position, cb) {
     }
     ({ offset = 0, length = buffer?.byteLength - offset, position = null } = params ?? {});
   }
+  // The buffer is checked before the callback, as in Node.
+  if (!ArrayBuffer.isView(buffer)) {
+    throw new (require('internal/errors').codes.ERR_INVALID_ARG_TYPE)('buffer', ['Buffer', 'TypedArray', 'DataView'], buffer);
+  }
   validateFunction(cb, 'cb');
   const a = readArgs(fd, buffer, offset, length, position);
   if (a.empty) {

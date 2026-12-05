@@ -462,22 +462,41 @@ function symlinkArgs(target, path, type) {
 // the checked values, with `length` clamped as Node does.
 function readArgs(fd, buffer, offsetOrOptions, length, position) {
   getValidatedFd(fd);
+  if (!ArrayBuffer.isView(buffer)) throw new ERR_INVALID_ARG_TYPE('buffer', ['Buffer', 'TypedArray', 'DataView'], buffer);
   let offset = offsetOrOptions;
   if (offset !== null && typeof offset === 'object' && !ArrayBuffer.isView(offset)) {
     ({ offset = 0, length = buffer.byteLength - offset, position = null } = offset);
   }
-  if (!ArrayBuffer.isView(buffer)) throw new ERR_INVALID_ARG_TYPE('buffer', ['Buffer', 'TypedArray', 'DataView'], buffer);
+  // From here as Node's fs.read and readSync check them.
   if (offset == null) offset = 0;
   else validateInteger(offset, 'offset', 0);
-  length ??= buffer.byteLength - offset;
+  length |= 0;
+  position = readPosition(position, length);
   if (length === 0) return { offset, length, position: null, empty: true };
   if (buffer.byteLength === 0) throw new ERR_INVALID_ARG_VALUE('buffer', buffer, 'is empty and cannot be written');
-  validateInteger(length, 'length', 0, 2147483647);
+  if (length < 0) throw new ERR_OUT_OF_RANGE('length', '>= 0', length);
   if (offset + length > buffer.byteLength) {
     throw new ERR_OUT_OF_RANGE('length', `<= ${buffer.byteLength - offset}`, length);
   }
-  position = positionArg(position);
   return { offset, length, position, empty: false };
+}
+
+// A read position as Node's validatePosition takes it: null (or -1) for the current position, an
+// integer, or a bigint that leaves room for `length` bytes below 2^63.
+function readPosition(position, length) {
+  if (position == null || position === -1 || position === -1n) return null;
+  if (typeof position === 'number') {
+    validateInteger(position, 'position', -1);
+    return position;
+  }
+  if (typeof position === 'bigint') {
+    const maxPosition = 2n ** 63n - 1n - BigInt(length);
+    if (!(position >= -1n && position <= maxPosition)) {
+      throw new ERR_OUT_OF_RANGE('position', `>= -1 && <= ${maxPosition}`, position);
+    }
+    return Number(position);
+  }
+  throw new ERR_INVALID_ARG_TYPE('position', ['integer', 'bigint'], position);
 }
 
 function positionArg(position) {
