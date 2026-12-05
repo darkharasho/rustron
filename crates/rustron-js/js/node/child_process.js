@@ -289,12 +289,14 @@ ChildProcess.prototype.spawn = function spawn(options) {
     this.spawnargs = options.args;
   }
 
+  // Node's C++ converts each argument with ToString, once.
+  const args = options.args.map(String);
   let spawned = null;
   let failed = null;
   try {
     spawned = ops.childSpawn({
       file: options.file,
-      args: options.args,
+      args,
       cwd: options.cwd,
       env: options.envPairs,
       stdio,
@@ -857,7 +859,8 @@ function spawnSync(file, args, options) {
 
   const ret = ops.childSpawnSync({
     file: options.file,
-    args: options.args,
+    // Node's C++ converts each argument with ToString, once.
+    args: options.args.map(String),
     cwd: options.cwd,
     env: options.envPairs,
     stdio,
