@@ -26,17 +26,19 @@
 // sync and with a callback, on the ops in src/ops/zlib.rs (the callback form runs on the
 // blocking pool). Argument checks and `constants` follow Node v24.22.3 lib/zlib.js.
 //
-// Options: `level` only; the others are accepted and ignored. Not here yet: streams
-// (createGzip and the rest), unzip, brotli, zstd, crc32, `info` and `maxOutputLength`.
+// Options: `level` and `maxOutputLength` (checked once the whole output is made); the others are
+// accepted and ignored. Not here yet: streams (createGzip and the rest), unzip, brotli, zstd,
+// crc32 and `info`.
 
 const { ops } = internal;
-const { Buffer } = require('buffer');
+const { Buffer, kMaxLength } = require('buffer');
 const { codes, fromOpError } = require('internal/errors');
 const { validateFunction, validateNumber } = require('internal/validators');
 
-const { ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE } = codes;
+const { ERR_BUFFER_TOO_LARGE, ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE } = codes;
 
 // Node's zlib.constants (zlib, brotli and zstd), as Node v24.22.3 has them.
+// Each property is read-only, as in Node (the object itself is not frozen).
 const constants = Object.setPrototypeOf({
   Z_NO_FLUSH: 0, Z_PARTIAL_FLUSH: 1, Z_SYNC_FLUSH: 2, Z_FULL_FLUSH: 3, Z_FINISH: 4, Z_BLOCK: 5,
   Z_OK: 0, Z_STREAM_END: 1, Z_NEED_DICT: 2, Z_ERRNO: -1, Z_STREAM_ERROR: -2, Z_DATA_ERROR: -3,
@@ -94,6 +96,23 @@ const constants = Object.setPrototypeOf({
   ZSTD_error_dstSize_tooSmall: 70, ZSTD_error_srcSize_wrong: 72, ZSTD_error_dstBuffer_null: 74,
   ZSTD_error_noForwardProgress_destFull: 80, ZSTD_error_noForwardProgress_inputEmpty: 82,
 }, null);
+for (const key of Object.keys(constants)) {
+  Object.defineProperty(constants, key, { writable: false, configurable: false });
+}
+
+// Node's zlib.codes: the return codes, both ways round.
+const zlibCodes = {
+  Z_OK: constants.Z_OK,
+  Z_STREAM_END: constants.Z_STREAM_END,
+  Z_NEED_DICT: constants.Z_NEED_DICT,
+  Z_ERRNO: constants.Z_ERRNO,
+  Z_STREAM_ERROR: constants.Z_STREAM_ERROR,
+  Z_DATA_ERROR: constants.Z_DATA_ERROR,
+  Z_MEM_ERROR: constants.Z_MEM_ERROR,
+  Z_BUF_ERROR: constants.Z_BUF_ERROR,
+  Z_VERSION_ERROR: constants.Z_VERSION_ERROR,
+};
+for (const key of Object.keys(zlibCodes)) zlibCodes[zlibCodes[key]] = key;
 
 // Whether `number` is a finite number to check; NaN and undefined mean "use the default".
 function checkFiniteNumber(number, name) {
@@ -122,6 +141,17 @@ function levelOf(opts) {
   ));
 }
 
+// The largest output `opts` allows: `maxOutputLength`, or buffer.kMaxLength as read when this
+// module loaded, as in Node.
+function maxOutputOf(opts) {
+  return checkRangesOrGetDefault(opts?.maxOutputLength, 'options.maxOutputLength', 1, kMaxLength, kMaxLength);
+}
+
+function checkOutput(bytes, maxOutput) {
+  if (bytes.byteLength > maxOutput) throw new ERR_BUFFER_TOO_LARGE(maxOutput);
+  return toBuffer(bytes);
+}
+
 function inputBytes(buffer) {
   if (typeof buffer === 'string') return Buffer.from(buffer);
   if (ArrayBuffer.isView(buffer)) return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
@@ -146,9 +176,19 @@ for (const mode of ['deflate', 'inflate', 'gzip', 'gunzip', 'deflateRaw', 'infla
         opts = {};
       }
       const level = levelOf(opts);
+      const maxOutput = maxOutputOf(opts);
       validateFunction(callback, 'callback');
       ops.zlibAsync(mode, inputBytes(buffer), level).then(
-        (bytes) => process.nextTick(callback, null, toBuffer(bytes)),
+        (bytes) => {
+          let result;
+          try {
+            result = checkOutput(bytes, maxOutput);
+          } catch (err) {
+            process.nextTick(callback, err);
+            return;
+          }
+          process.nextTick(callback, null, result);
+        },
         (raw) => process.nextTick(callback, fromOpError(raw)),
       );
     },
@@ -156,13 +196,19 @@ for (const mode of ['deflate', 'inflate', 'gzip', 'gunzip', 'deflateRaw', 'infla
   zlib[syncName] = {
     [syncName](buffer, opts) {
       const level = levelOf(opts);
+      const maxOutput = maxOutputOf(opts);
+      let bytes;
       try {
-        return toBuffer(ops.zlibSync(mode, inputBytes(buffer), level));
+        bytes = ops.zlibSync(mode, inputBytes(buffer), level);
       } catch (raw) {
         throw raw instanceof Error ? raw : fromOpError(raw);
       }
+      return checkOutput(bytes, maxOutput);
     },
   }[syncName];
 }
 
-zlib.constants = constants;
+Object.defineProperties(zlib, {
+  constants: { configurable: false, enumerable: true, writable: false, value: constants },
+  codes: { configurable: false, enumerable: true, writable: false, value: Object.freeze(zlibCodes) },
+});
