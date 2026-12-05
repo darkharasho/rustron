@@ -25,7 +25,7 @@ console.log(Number.isInteger(total) && total > 0, Number.isInteger(free) && free
 const user = os.userInfo();
 console.log(Object.keys(user).join());
 console.log(typeof user.username === 'string' && user.username.length > 0, typeof user.homedir);
-console.log(win ? user.uid === -1 && user.shell === null : Number.isInteger(user.uid) && typeof user.shell);
+console.log(win ? user.uid === -1 && user.shell === null : Number.isInteger(user.uid) && typeof user.shell === 'string');
 
 // tmpdir and homedir follow the environment, as in Node.
 const tmp = os.tmpdir();

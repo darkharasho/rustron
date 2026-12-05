@@ -12,7 +12,7 @@ string number true
 true true true
 uid,gid,username,homedir,shell
 true string
-string
+true
 true
 true
 true
