@@ -12,6 +12,8 @@ hi
 6 789c
 9 78da
 -1 789c
+5.5 785e
+-0.5 7801
 ab
 a
 Error Z_DATA_ERROR -3 incorrect header check
@@ -37,6 +39,6 @@ nan
 -3 9 Infinity null
 TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received undefined
 sync code ends
-inflate callback Z_DATA_ERROR incorrect header check
 gzip callback null
 gunzip callback null callback
+inflate callback Z_DATA_ERROR incorrect header check

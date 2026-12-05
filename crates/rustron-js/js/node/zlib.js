@@ -111,14 +111,15 @@ function checkRangesOrGetDefault(number, name, lower, upper, def) {
 }
 
 // The compression level `opts` asks for, checked as Node's Zlib constructor checks it.
+// Node's C++ takes it as an int32, so a fraction is truncated.
 function levelOf(opts) {
-  return checkRangesOrGetDefault(
+  return Math.trunc(checkRangesOrGetDefault(
     opts?.level,
     'options.level',
     constants.Z_MIN_LEVEL,
     constants.Z_MAX_LEVEL,
     constants.Z_DEFAULT_COMPRESSION,
-  );
+  ));
 }
 
 function inputBytes(buffer) {

@@ -31,7 +31,7 @@ console.log(zlib.gunzipSync(new Uint8Array(zlib.gzipSync(new Uint8Array([104, 10
 
 // Headers, as zlib writes them.
 console.log(zlib.gzipSync('x').subarray(0, 9).toString('hex'), zlib.gzipSync('x', { level: 9 })[8], zlib.gzipSync('x', { level: 1 })[8]);
-for (const level of [0, 1, 4, 6, 9, -1]) console.log(level, zlib.deflateSync('x', { level }).subarray(0, 2).toString('hex'));
+for (const level of [0, 1, 4, 6, 9, -1, 5.5, -0.5]) console.log(level, zlib.deflateSync('x', { level }).subarray(0, 2).toString('hex'));
 
 // Several gzip members, and padding after them.
 console.log(zlib.gunzipSync(Buffer.concat([zlib.gzipSync('a'), zlib.gzipSync('b'), Buffer.alloc(3)])).toString());
@@ -74,8 +74,10 @@ console.log(zlib.constants.Z_DATA_ERROR, zlib.constants.Z_BEST_COMPRESSION, zlib
 
 zlib.gzip('callback', (err, out) => {
   console.log('gzip callback', err);
-  zlib.gunzip(out, { level: 3 }, (err2, back) => console.log('gunzip callback', err2, back.toString()));
+  zlib.gunzip(out, { level: 3 }, (err2, back) => {
+    console.log('gunzip callback', err2, back.toString());
+    zlib.inflate(Buffer.from('junk'), (err3) => console.log('inflate callback', err3.code, err3.message));
+  });
 });
-zlib.inflate(Buffer.from('junk'), (err) => console.log('inflate callback', err.code, err.message));
 error(() => zlib.gzip('x'));
 console.log('sync code ends');
