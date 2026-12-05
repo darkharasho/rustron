@@ -14,6 +14,14 @@ fn empty_bytes(_: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
     Ok(OpValue::Bytes(Vec::new()))
 }
 
+/// `bigBytes(n)`: n bytes counting up mod 256, large enough to go to JS without a copy.
+fn big_bytes(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let Some(OpValue::Number(n)) = args.first() else {
+        panic!("want a length")
+    };
+    Ok(OpValue::Bytes((0..*n as usize).map(|i| i as u8).collect()))
+}
+
 fn fail_open(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     let Some(OpValue::String(path)) = args.first() else {
         panic!("want a path")
@@ -32,6 +40,7 @@ fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsError> {
     let mut registry = OpRegistry::default();
     registry.sync("echo", echo);
     registry.sync("emptyBytes", empty_bytes);
+    registry.sync("bigBytes", big_bytes);
     registry.sync("failOpen", fail_open);
     registry.sync("count", count);
     let options = RuntimeOptions {
@@ -81,6 +90,31 @@ fn values_round_trip() {
         ]),
     ]);
     assert_eq!(result, expected);
+}
+
+#[test]
+fn large_bytes_arrive_whole_and_stay_usable() {
+    let result = run(
+        "(ops) => () => { const b = ops.bigBytes(1 << 20); \
+         let ok = b instanceof Uint8Array && b.length === 1 << 20 && b.byteOffset === 0; \
+         for (let i = 0; i < b.length; i += 4093) ok &&= b[i] === (i & 255); \
+         b[5] = 99; const copy = b.slice(0, 8); \
+         const moved = b.buffer.transfer(); \
+         return [ok, copy[5], b.length, moved.byteLength, ops.echo(new Uint8Array(moved, 1 << 19, 2))[0]]; }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    let n = |x: f64| OpValue::Number(x);
+    assert_eq!(
+        result,
+        OpValue::Array(vec![
+            OpValue::Bool(true),
+            n(99.0),
+            n(0.0),
+            n((1 << 20) as f64),
+            OpValue::Bytes(vec![0, 1]),
+        ])
+    );
 }
 
 #[test]

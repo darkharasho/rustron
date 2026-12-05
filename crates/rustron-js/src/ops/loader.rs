@@ -4,7 +4,9 @@
 //! - `loaderStat(path)`: `'file'`, `'dir'`, or `null` when it does not exist or cannot be read;
 //! - `loaderRealpath(path)`: the canonical path, with symlinks resolved.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+use super::fs::without_verbatim_prefix;
 
 use super::{OpError, OpRegistry, OpState, OpValue};
 
@@ -51,38 +53,4 @@ fn realpath(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
             .to_string_lossy()
             .into_owned(),
     ))
-}
-
-/// Windows' `canonicalize` returns `\\?\C:\x` or `\\?\UNC\server\share\x`; Node's realpath gives
-/// `C:\x` and `\\server\share\x`.
-fn without_verbatim_prefix(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verbatim_prefixes_are_dropped() {
-        assert_eq!(
-            without_verbatim_prefix(Path::new(r"\\?\C:\x\y.js")),
-            Path::new(r"C:\x\y.js")
-        );
-        assert_eq!(
-            without_verbatim_prefix(Path::new(r"\\?\UNC\server\share\x.js")),
-            Path::new(r"\\server\share\x.js")
-        );
-        assert_eq!(
-            without_verbatim_prefix(Path::new("/a/b.js")),
-            Path::new("/a/b.js")
-        );
-    }
 }

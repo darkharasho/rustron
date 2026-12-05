@@ -1,5 +1,6 @@
 //! JS values <-> [`OpValue`].
 
+use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use mozjs::context::JSContext;
@@ -9,8 +10,9 @@ use mozjs::jsapi::{
     GetArrayLength, GetPropertyKeys, HandleValue, IsArrayBufferObject, IsArrayObject,
     IsDetachedArrayBufferObject, IsSharedArrayBufferObject, JSObject, JS_DefineElement,
     JS_DefinePropertyById2, JS_GetArrayBufferViewBuffer, JS_GetElement, JS_GetPropertyById,
-    JS_IsArrayBufferViewObject, JS_NewPlainObject, JS_NewUCStringCopyN, JS_ObjectIsFunction,
-    JS_StringToId, MutableHandleValue, NewArrayObject1, JSITER_OWNONLY, JSPROP_ENUMERATE,
+    JS_IsArrayBufferViewObject, JS_NewPlainObject, JS_NewUCStringCopyN, JS_NewUint8ArrayWithBuffer,
+    JS_ObjectIsFunction, JS_StringToId, MutableHandleValue, NewArrayObject1,
+    NewExternalArrayBuffer, JSITER_OWNONLY, JSPROP_ENUMERATE,
 };
 use mozjs::jsid::IntId;
 use mozjs::jsval::{
@@ -181,6 +183,51 @@ unsafe fn binary_data(
     }
     // No GC can run while the bytes are copied.
     Ok(Some(std::slice::from_raw_parts(data, len).to_vec()))
+}
+
+/// Bytes at least this long go to JS without a copy: the `ArrayBuffer` takes over the `Vec`.
+const EXTERNAL_MIN: usize = 64 * 1024;
+
+/// [`from_op_value`] for a value the caller gives up: large `Bytes` become a `Uint8Array` over the
+/// op's own memory (a 64 MiB `readFile` is not copied again), anything else is converted as usual.
+///
+/// # Safety
+/// As [`from_op_value`].
+pub(super) unsafe fn from_op_value_owned(
+    cx: &mut JSContext,
+    value: OpValue,
+    rval: MutableHandleValue,
+) -> bool {
+    match value {
+        OpValue::Bytes(bytes) if bytes.len() >= EXTERNAL_MIN => external_bytes(cx, bytes, rval),
+        value => from_op_value(cx, &value, rval),
+    }
+}
+
+/// Frees the `Box<Vec<u8>>` behind an external ArrayBuffer. SpiderMonkey may call it on any
+/// thread; dropping a `Vec` is fine there.
+unsafe extern "C" fn free_external(_contents: *mut c_void, user: *mut c_void) {
+    drop(Box::from_raw(user as *mut Vec<u8>));
+}
+
+unsafe fn external_bytes(cx: &mut JSContext, bytes: Vec<u8>, rval: MutableHandleValue) -> bool {
+    let raw = cx.raw_cx();
+    let len = bytes.len();
+    let user = Box::into_raw(Box::new(bytes));
+    // The Vec's heap memory does not move while the box owns it.
+    let data = (*user).as_mut_ptr() as *mut c_void;
+    rooted!(in(raw) let buffer = NewExternalArrayBuffer(raw, len, data, Some(free_external), user as *mut c_void));
+    if buffer.get().is_null() {
+        // Ownership passes to the ArrayBuffer only when one is made.
+        drop(Box::from_raw(user));
+        return false;
+    }
+    rooted!(in(raw) let array = JS_NewUint8ArrayWithBuffer(raw, buffer.handle().into(), 0, len as i64));
+    if array.get().is_null() {
+        return false;
+    }
+    rval.set(ObjectValue(array.get()));
+    true
 }
 
 /// Converts an op's value to JS. Returns `false` with an exception pending on failure.

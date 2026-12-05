@@ -220,10 +220,12 @@ function addNumericalSeparator(val) {
 }
 
 E('ERR_AMBIGUOUS_ARGUMENT', 'The "%s" argument is ambiguous. %s', TypeError);
+E('ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'The feature %s is unavailable on the current platform, which is being used to run Node.js', TypeError);
 E('ERR_FALSY_VALUE_REJECTION', function (reason) {
   this.reason = reason;
   return 'Promise was rejected with falsy value';
 }, Error);
+E('ERR_INCOMPATIBLE_OPTION_PAIR', 'Option "%s" cannot be used in combination with option "%s"', TypeError);
 E('ERR_INVALID_ARG_TYPE', (name, expected, actual) => {
   if (!Array.isArray(expected)) expected = [expected];
   let msg = 'The ';
@@ -318,6 +320,44 @@ E('ERR_UNHANDLED_ERROR', (err = undefined) => {
   return `${msg} (${err})`;
 }, Error);
 
+// Node's SystemError (`SystemError [ERR_FS_EISDIR]: Path is a directory: rm returned EISDIR (is a
+// directory) /x`): `prefix` is the code's message, and `context` is `{ code, message, path, dest,
+// syscall, errno }`, kept as `info`, with errno, syscall, path and dest readable on the error.
+function systemError(key, prefix, context) {
+  let message = `${prefix}: ${context.syscall} returned ${context.code} (${context.message})`;
+  if (context.path !== undefined) message += ` ${context.path}`;
+  if (context.dest !== undefined) message += ` => ${context.dest}`;
+  const err = new Error(message);
+  err.code = key;
+  Object.defineProperties(err, {
+    [kIsNodeError]: { value: true, enumerable: false, writable: false, configurable: true },
+    name: { value: 'SystemError', enumerable: false, writable: true, configurable: true },
+    info: { value: context, enumerable: true, configurable: true, writable: false },
+    toString: {
+      value() {
+        return `${this.name} [${key}]: ${this.message}`;
+      },
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    },
+  });
+  for (const field of ['errno', 'syscall', 'path', 'dest']) {
+    if (field !== 'errno' && field !== 'syscall' && context[field] === undefined) continue;
+    Object.defineProperty(err, field, {
+      get() {
+        return context[field];
+      },
+      set(value) {
+        context[field] = value;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return err;
+}
+
 // Node's AbortError (not the DOMException of the same name).
 class AbortError extends Error {
   constructor(message = 'The operation was aborted', options = undefined) {
@@ -332,6 +372,7 @@ class AbortError extends Error {
 
 module.exports = {
   fromOpError,
+  systemError,
   formatStack,
   coded,
   invalidArgType,

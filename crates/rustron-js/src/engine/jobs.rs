@@ -22,7 +22,7 @@ use mozjs::jsapi::{
 use mozjs::jsval::UndefinedValue;
 use mozjs::rooted;
 
-use super::convert::from_op_value;
+use super::convert::from_op_value_owned;
 use super::uncaught::{format_thrown, property, stopping, string_of};
 use super::Roots;
 use crate::ops::{OpError, OpValue};
@@ -141,7 +141,7 @@ pub(super) unsafe fn settle(
         Ok(value) => (true, value),
         Err(err) => (false, err.to_op_value()),
     };
-    let fulfil = if from_op_value(cx, &op_value, value.handle_mut().into()) {
+    let fulfil = if from_op_value_owned(cx, op_value, value.handle_mut().into()) {
         fulfil
     } else {
         if !JS_GetPendingException(raw, value.handle_mut().into()) {

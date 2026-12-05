@@ -1,34 +1,58 @@
 //! `std::io::Error` -> Node's system error code, errno and description (libuv's names and
 //! `uv_strerror` texts). `errno` is libuv's number: the negated errno on POSIX, and libuv's own
 //! `UV__E*` values on Windows (from `uv/errno.h`).
+//!
+//! On POSIX every `UV_E*` code libuv knows is recognised (`UV_ERRNO_MAP` in `uv.h`, less the
+//! `EAI_*` resolver codes and `EOF`, which are not errnos). Any other errno is reported the way
+//! libuv reports it: code and description `Unknown system error -N`, errno `-N`. On Windows a
+//! Win32 or Winsock error libuv does not translate is `UNKNOWN` (-4094), `unknown error`.
 
 use std::io;
 
 pub(super) struct SysError {
-    pub code: &'static str,
+    pub code: String,
     pub errno: i32,
     pub message: String,
 }
 
-struct Entry {
-    code: &'static str,
-    #[cfg(unix)]
-    posix: i32,
-    #[cfg(not(unix))]
-    uv_windows: i32,
-    message: &'static str,
-}
-
+/// `$code $uv_windows $message`, optionally behind a `cfg` naming the Unix targets whose libc has
+/// the errno. A code without its errno on a Unix target is never produced there, as with libuv.
 macro_rules! table {
-    ($($code:ident $uv_windows:literal $message:literal;)*) => {
-        const TABLE: &[Entry] = &[$(Entry {
-            code: stringify!($code),
-            #[cfg(unix)]
-            posix: libc::$code,
-            #[cfg(not(unix))]
-            uv_windows: $uv_windows,
-            message: $message,
-        }),*];
+    ($($(#[cfg($($cfg:tt)*)])? $code:ident $uv_windows:literal $message:literal;)*) => {
+        /// libuv's description of `code`.
+        fn message_for(code: &str) -> Option<&'static str> {
+            match code {
+                $(stringify!($code) => Some($message),)*
+                _ => None,
+            }
+        }
+
+        /// The code for a raw errno, as libuv names it.
+        #[cfg(unix)]
+        fn code_for_os_error(raw: i32) -> Option<&'static str> {
+            match raw {
+                $($(#[cfg($($cfg)*)])? libc::$code => Some(stringify!($code)),)*
+                _ => None,
+            }
+        }
+
+        /// libuv's errno for `code`: the negated errno.
+        #[cfg(unix)]
+        fn errno_for(code: &str) -> Option<i32> {
+            match code {
+                $($(#[cfg($($cfg)*)])? stringify!($code) => Some(-libc::$code),)*
+                _ => None,
+            }
+        }
+
+        /// libuv's errno for `code`: its own `UV__E*` value.
+        #[cfg(not(unix))]
+        fn errno_for(code: &str) -> Option<i32> {
+            match code {
+                $(stringify!($code) => Some($uv_windows),)*
+                _ => None,
+            }
+        }
     };
 }
 
@@ -43,12 +67,18 @@ table! {
     EBADF -4083 "bad file descriptor";
     EBUSY -4082 "resource busy or locked";
     ECANCELED -4081 "operation canceled";
+    #[cfg(any())]
+    ECHARSET -4080 "invalid Unicode character";
     ECONNABORTED -4079 "software caused connection abort";
     ECONNREFUSED -4078 "connection refused";
     ECONNRESET -4077 "connection reset by peer";
+    EDESTADDRREQ -4076 "destination address required";
     EEXIST -4075 "file already exists";
     EFAULT -4074 "bad address in system call argument";
+    EFBIG -4036 "file too large";
+    EHOSTDOWN -4031 "host is down";
     EHOSTUNREACH -4073 "host is unreachable";
+    EILSEQ -4027 "illegal byte sequence";
     EINTR -4072 "interrupted system call";
     EINVAL -4071 "invalid argument";
     EIO -4070 "i/o error";
@@ -56,15 +86,22 @@ table! {
     EISDIR -4068 "illegal operation on a directory";
     ELOOP -4067 "too many symbolic links encountered";
     EMFILE -4066 "too many open files";
+    EMLINK -4032 "too many links";
     EMSGSIZE -4065 "message too long";
     ENAMETOOLONG -4064 "name too long";
     ENETDOWN -4063 "network is down";
     ENETUNREACH -4062 "network is unreachable";
     ENFILE -4061 "file table overflow";
     ENOBUFS -4060 "no buffer space available";
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    ENODATA -4024 "no data available";
     ENODEV -4059 "no such device";
     ENOENT -4058 "no such file or directory";
+    ENOEXEC -4022 "exec format error";
     ENOMEM -4057 "not enough memory";
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    ENONET -4056 "machine is not on the network";
+    ENOPROTOOPT -4035 "protocol not available";
     ENOSPC -4055 "no space left on device";
     ENOSYS -4054 "function not implemented";
     ENOTCONN -4053 "socket is not connected";
@@ -72,46 +109,29 @@ table! {
     ENOTEMPTY -4051 "directory not empty";
     ENOTSOCK -4050 "socket operation on non-socket";
     ENOTSUP -4049 "operation not supported on socket";
+    ENOTTY -4029 "inappropriate ioctl for device";
+    ENXIO -4033 "no such device or address";
+    EOVERFLOW -4026 "value too large for defined data type";
     EPERM -4048 "operation not permitted";
     EPIPE -4047 "broken pipe";
     EPROTO -4046 "protocol error";
+    EPROTONOSUPPORT -4045 "protocol not supported";
+    EPROTOTYPE -4044 "protocol wrong type for socket";
+    ERANGE -4034 "result too large";
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    EREMOTEIO -4030 "remote I/O error";
     EROFS -4043 "read-only file system";
+    ESHUTDOWN -4042 "cannot send after transport endpoint shutdown";
+    ESOCKTNOSUPPORT -4025 "socket type not supported";
     ESPIPE -4041 "invalid seek";
     ESRCH -4040 "no such process";
     ETIMEDOUT -4039 "connection timed out";
     ETXTBSY -4038 "text file is busy";
+    #[cfg(target_vendor = "apple")]
+    EFTYPE -4028 "inappropriate file type or format";
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    EUNATCH -4023 "protocol driver not attached";
     EXDEV -4037 "cross-device link not permitted";
-    EFBIG -4036 "file too large";
-    ERANGE -4034 "result too large";
-    ENXIO -4033 "no such device or address";
-    EMLINK -4032 "too many links";
-}
-
-fn entry(code: &str) -> &'static Entry {
-    TABLE
-        .iter()
-        .find(|e| e.code == code)
-        .expect("code is in the table")
-}
-
-impl Entry {
-    fn sys_error(&self) -> SysError {
-        #[cfg(unix)]
-        let errno = -self.posix;
-        #[cfg(not(unix))]
-        let errno = self.uv_windows;
-        SysError {
-            code: self.code,
-            errno,
-            message: self.message.to_owned(),
-        }
-    }
-}
-
-/// The code for a raw OS error number, as libuv translates it.
-#[cfg(unix)]
-fn code_for_os_error(raw: i32) -> Option<&'static str> {
-    TABLE.iter().find(|e| e.posix == raw).map(|e| e.code)
 }
 
 /// The code for a Win32 or Winsock error number (a subset of libuv's `uv_translate_sys_error`).
@@ -190,18 +210,122 @@ fn code_for_kind(kind: io::ErrorKind) -> Option<&'static str> {
     })
 }
 
+fn known(code: &'static str) -> SysError {
+    SysError {
+        code: code.to_owned(),
+        errno: errno_for(code).expect("code is in the table"),
+        message: message_for(code).expect("code is in the table").to_owned(),
+    }
+}
+
+/// libuv's UV_UNKNOWN: `unknown error`, -4094 on every platform.
+fn unknown(message: String) -> SysError {
+    SysError {
+        code: "UNKNOWN".to_owned(),
+        errno: -4094,
+        message,
+    }
+}
+
 pub(super) fn describe(err: &io::Error) -> SysError {
-    let code = match err.raw_os_error() {
-        Some(raw) => code_for_os_error(raw),
-        None => code_for_kind(err.kind()),
-    };
-    match code {
-        Some(code) => entry(code).sys_error(),
-        None => SysError {
-            code: "UNKNOWN",
-            // libuv's UV_UNKNOWN on every platform.
-            errno: -4094,
-            message: err.to_string(),
+    match err.raw_os_error() {
+        Some(raw) => match code_for_os_error(raw) {
+            Some(code) => known(code),
+            // libuv passes errnos it has no name for through, as `Unknown system error -N`.
+            #[cfg(unix)]
+            None => {
+                let text = format!("Unknown system error {}", -raw);
+                SysError {
+                    code: text.clone(),
+                    errno: -raw,
+                    message: text,
+                }
+            }
+            #[cfg(not(unix))]
+            None => unknown("unknown error".to_owned()),
         },
+        None => match code_for_kind(err.kind()) {
+            Some(code) => known(code),
+            // Not an OS error (a Rust-made one): its own text is all there is to say.
+            None => unknown(err.to_string()),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn libuv_codes_beyond_the_common_ones() {
+        for (raw, code, message) in [
+            (libc::ENOTTY, "ENOTTY", "inappropriate ioctl for device"),
+            (
+                libc::EOVERFLOW,
+                "EOVERFLOW",
+                "value too large for defined data type",
+            ),
+            (libc::ENOEXEC, "ENOEXEC", "exec format error"),
+            (
+                libc::ESHUTDOWN,
+                "ESHUTDOWN",
+                "cannot send after transport endpoint shutdown",
+            ),
+            (libc::EILSEQ, "EILSEQ", "illegal byte sequence"),
+        ] {
+            let sys = describe(&io::Error::from_raw_os_error(raw));
+            assert_eq!(
+                (sys.code.as_str(), sys.errno, sys.message.as_str()),
+                (code, -raw, message)
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_only_codes() {
+        let sys = describe(&io::Error::from_raw_os_error(libc::EREMOTEIO));
+        assert_eq!(
+            (sys.code.as_str(), sys.errno),
+            ("EREMOTEIO", -libc::EREMOTEIO)
+        );
+        let sys = describe(&io::Error::from_raw_os_error(libc::ENODATA));
+        assert_eq!(sys.message, "no data available");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_errno_is_passed_through_as_libuv_does() {
+        let sys = describe(&io::Error::from_raw_os_error(libc::ENOTRECOVERABLE));
+        let expected = format!("Unknown system error -{}", libc::ENOTRECOVERABLE);
+        assert_eq!(sys.code, expected);
+        assert_eq!(sys.errno, -libc::ENOTRECOVERABLE);
+        assert_eq!(sys.message, expected);
+        assert!(!sys.message.contains("os error"));
+    }
+
+    #[test]
+    fn errors_without_an_os_number() {
+        let sys = describe(&io::Error::from(io::ErrorKind::NotFound));
+        assert_eq!(
+            (sys.code.as_str(), sys.message.as_str()),
+            ("ENOENT", "no such file or directory")
+        );
+        let sys = describe(&io::Error::other("custom failure"));
+        assert_eq!(
+            (sys.code.as_str(), sys.errno, sys.message.as_str()),
+            ("UNKNOWN", -4094, "custom failure")
+        );
+    }
+
+    #[test]
+    fn every_code_has_an_errno_and_message() {
+        for code in [
+            "E2BIG", "EACCES", "ENOENT", "EXDEV", "EMLINK", "ENOTSUP", "ENOTTY", "ENOEXEC",
+        ] {
+            assert!(errno_for(code).is_some_and(|n| n < 0), "{code}");
+            assert!(message_for(code).is_some(), "{code}");
+        }
     }
 }

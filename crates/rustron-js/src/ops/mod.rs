@@ -11,6 +11,7 @@
 
 mod crypto;
 mod errno;
+mod fs;
 mod loader;
 pub(crate) mod process;
 mod stdio;
@@ -66,7 +67,7 @@ impl OpError {
     pub fn from_io(err: &std::io::Error, syscall: &str, path: Option<&Path>) -> OpError {
         let sys = errno::describe(err);
         OpError {
-            code: Some(sys.code.to_owned()),
+            code: Some(sys.code),
             errno: Some(sys.errno),
             syscall: Some(syscall.to_owned()),
             path: path.map(|p| p.to_string_lossy().into_owned()),
@@ -275,6 +276,7 @@ impl OpRegistry {
     pub(crate) fn builtin() -> OpRegistry {
         let mut registry = OpRegistry::default();
         crypto::register(&mut registry);
+        fs::register(&mut registry);
         loader::register(&mut registry);
         process::register(&mut registry);
         stdio::register(&mut registry);

@@ -10,6 +10,8 @@
 //! Without that Node the comparison is skipped with a note, unless `RUSTRON_REQUIRE_NODE=1` (set in
 //! CI), which makes it a failure.
 //!
+//! Files whose name starts with `_` are helpers for the tests next to them, not tests.
+//!
 //! One `#[test]` per area directory: `cargo test -p rustron-js --test js_suite <area>`.
 
 use std::io::Read;
@@ -40,6 +42,7 @@ macro_rules! js_areas {
 
 js_areas! {
     basic,
+    fs,
     loop_ => "loop",
     modules,
     globals,
@@ -80,6 +83,9 @@ fn area_files(area: &str) -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|p| {
             p.is_file()
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('_'))
                 && matches!(
                     p.extension().and_then(|e| e.to_str()),
                     Some("js" | "mjs" | "cjs")

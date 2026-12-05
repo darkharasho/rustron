@@ -15,7 +15,7 @@ or narwhal.js one it carries) and a note saying what changed.
 | `js/internal/util/comparisons.js` | `lib/internal/util/comparisons.js` |
 | `js/internal/validators.js` | part of `lib/internal/validators.js` |
 | `js/internal/assert/assertion_error.js` | part of `lib/internal/assert/assertion_error.js` |
-| `js/internal/errors.js` (the `codes` section) | part of `lib/internal/errors.js` |
+| `js/internal/errors.js` (the `codes` section and `systemError`) | part of `lib/internal/errors.js` |
 | `js/node/assert.js` | `lib/assert.js` |
 | `js/node/events.js` | `lib/events.js` |
 | `js/node/path.js` | `lib/path.js` |
@@ -24,3 +24,5 @@ or narwhal.js one it carries) and a note saying what changed.
 | `js/node/util.js` | parts of `lib/util.js` and `lib/internal/util.js` |
 | `js/internal/console.js` (`formatTime`) | part of `lib/internal/console/constructor.js` |
 | `js/node/buffer.js` (`Buffer.prototype[inspect.custom]`) | part of `lib/buffer.js` |
+| `js/internal/fs/utils.js` (`Stats`, `Dirent`, flags, options, timestamps) | part of `lib/internal/fs/utils.js` |
+| `js/internal/fs/cp.js` | `lib/internal/fs/cp/cp.js`, `lib/internal/fs/cp/cp-sync.js` and part of `lib/internal/fs/utils.js` |

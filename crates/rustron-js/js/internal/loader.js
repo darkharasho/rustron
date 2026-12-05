@@ -56,6 +56,8 @@ const BUILTINS = {
   'assert/strict': 'node/assert_strict.js',
   buffer: 'node/buffer.js',
   events: 'node/events.js',
+  fs: 'node/fs.js',
+  'fs/promises': 'node/fs_promises.js',
   module: 'node/module.js',
   path: 'node/path.js',
   querystring: 'node/querystring.js',
