@@ -617,19 +617,77 @@ fn child_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError
 
 // --- spawnSync ------------------------------------------------------------------------------
 
-/// A piped output of a sync child, read on its own thread. Reading stops at EOF, or after
-/// `max` bytes, keeping those and setting `overflow`.
+/// The parent's end of a sync child's output pipe.
+#[cfg(unix)]
+trait PipeEnd: Read + Send + std::os::fd::AsRawFd + 'static {}
+#[cfg(unix)]
+impl<T: Read + Send + std::os::fd::AsRawFd + 'static> PipeEnd for T {}
+#[cfg(windows)]
+trait PipeEnd: Read + Send + std::os::windows::io::AsRawHandle + 'static {}
+#[cfg(windows)]
+impl<T: Read + Send + std::os::windows::io::AsRawHandle + 'static> PipeEnd for T {}
+
+/// Whether a read from `pipe` would not block (data, EOF or an error), waiting up to about
+/// 10 ms for it.
+#[cfg(unix)]
+fn readable(pipe: &impl PipeEnd) -> bool {
+    let mut poll = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd; the descriptor is open for as long as `pipe` is.
+    let ready = unsafe { libc::poll(&mut poll, 1, 10) };
+    ready > 0 || (ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
+}
+
+#[cfg(windows)]
+fn readable(pipe: &impl PipeEnd) -> bool {
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let mut available = 0u32;
+    // SAFETY: the handle is open for as long as `pipe` is; only the byte count is written.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle() as _,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut available,
+            std::ptr::null_mut(),
+        )
+    };
+    // A failed peek (the other end closed) is EOF, which the read then reports.
+    if ok == 0 || available > 0 {
+        return true;
+    }
+    std::thread::sleep(Duration::from_millis(5));
+    false
+}
+
+/// A piped output of a sync child, read on its own thread. Reading stops at EOF; after `max`
+/// bytes, keeping those and setting `overflow`; or soon after `stop` is set. The pipe is closed
+/// when it stops, as Node's `SyncProcessRunner` closes the stdio pipes when it kills the child,
+/// so a grandchild that holds the other end cannot keep us waiting.
 fn collect(
-    mut pipe: impl Read + Send + 'static,
+    mut pipe: impl PipeEnd,
     max: usize,
     overflow: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut data = Vec::new();
         let mut chunk = [0u8; 65536];
         loop {
+            if stop.load(Ordering::SeqCst) {
+                return data;
+            }
+            if !readable(&pipe) {
+                continue;
+            }
             match pipe.read(&mut chunk) {
-                Ok(0) | Err(_) => return data,
+                Ok(0) => return data,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return data,
                 Ok(n) if data.len() + n > max => {
                     data.extend_from_slice(&chunk[..max - data.len()]);
                     overflow.store(true, Ordering::SeqCst);
@@ -639,6 +697,11 @@ fn collect(
             }
         }
     })
+}
+
+/// Whether a helper thread, if there is one, has ended.
+fn finished<T>(thread: &Option<std::thread::JoinHandle<T>>) -> bool {
+    thread.as_ref().is_none_or(|t| t.is_finished())
 }
 
 fn number_field(fields: &[(String, OpValue)], name: &str) -> Option<f64> {
@@ -685,48 +748,67 @@ fn child_spawn_sync(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpEr
         })
     });
     let overflow = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
     let stdout = child
         .stdout
         .take()
-        .map(|p| collect(p, max_buffer, overflow.clone()));
+        .map(|p| collect(p, max_buffer, overflow.clone(), stop.clone()));
     let stderr = child
         .stderr
         .take()
-        .map(|p| collect(p, max_buffer, overflow.clone()));
+        .map(|p| collect(p, max_buffer, overflow.clone(), stop.clone()));
 
-    // Polls for the exit, as std has no wait with a timeout.
+    // Runs until the child has exited and its stdio pipes have closed, as Node's
+    // `SyncProcessRunner` does, with the timeout in force the whole time: a grandchild that
+    // inherited a pipe keeps it open after the child exits. std has no wait with a timeout, so
+    // this polls.
     let started = Instant::now();
     let mut error = None;
     let mut killed_by = None;
+    let mut status = None;
     let mut pause = Duration::from_micros(100);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(e) => {
-                error = Some(OpError::from_io(&e, "waitpid", None));
-                break None;
+    loop {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(exited) => status = exited,
+                Err(e) => {
+                    error = Some(OpError::from_io(&e, "waitpid", None));
+                    stop.store(true, Ordering::SeqCst);
+                    break;
+                }
             }
         }
-        let stop = if overflow.load(Ordering::SeqCst) {
+        if status.is_some() && finished(&stdout) && finished(&stderr) && finished(&writer) {
+            break;
+        }
+        let code = if overflow.load(Ordering::SeqCst) {
             Some("ENOBUFS")
         } else if timeout.is_some_and(|t| started.elapsed() >= t) {
             Some("ETIMEDOUT")
         } else {
             None
         };
-        if let Some(code) = stop {
+        if let Some(code) = code {
             error = Some(OpError::sys(code, "spawnSync"));
-            if sync_kill(&mut child, kill_signal) {
-                killed_by = Some(kill_signal);
+            // As Node's Kill(): no signal for a child that has already exited.
+            if status.is_none() {
+                if sync_kill(&mut child, kill_signal) {
+                    killed_by = Some(kill_signal);
+                }
+                status = child.wait().ok();
             }
-            break child.wait().ok();
+            stop.store(true, Ordering::SeqCst);
+            break;
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(5));
-    };
+    }
+    // A writer still blocked on a pipe that a grandchild holds is left to end when that pipe
+    // breaks; it owns nothing else.
     if let Some(writer) = writer {
-        let _ = writer.join();
+        if !stop.load(Ordering::SeqCst) || writer.is_finished() {
+            let _ = writer.join();
+        }
     }
     let join = |h: Option<std::thread::JoinHandle<Vec<u8>>>| {
         h.map_or(OpValue::Null, |h| {

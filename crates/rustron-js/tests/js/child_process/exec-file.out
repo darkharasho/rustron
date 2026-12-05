@@ -11,4 +11,5 @@ message true true
 spawnSync 4 null true x y 3 null number undefined
 spawnSync missing ENOENT spawnSync definitely-not-a-program-xyz null undefined
 spawnSync timeout null SIGTERM ETIMEDOUT
+spawnSync grandchild 0 null ETIMEDOUT "hi" true
 execSync "42\n"
