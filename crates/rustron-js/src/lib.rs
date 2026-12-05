@@ -95,14 +95,19 @@ impl Runtime {
     }
 }
 
-/// The entry script's bytes, or the message to print: Node's `Cannot find module` when it does not
-/// exist, else the system error as Node formats it (`Error: EISDIR: ..., read`).
+/// The entry script's bytes, or the message to print: Node's `Cannot find module` when it is
+/// missing or a directory (the module loader will look inside directories), else the system error
+/// as Node formats it (`Error: EACCES: permission denied, open '<path>'`).
 fn read_entry(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
+    let not_found = || format!("Error: Cannot find module '{}'", path.display());
+    if path.is_dir() {
+        return Err(not_found());
+    }
     let mut file = std::fs::File::open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            format!("Error: Cannot find module '{}'", path.display())
+            not_found()
         } else {
             system_error(&OpError::from_io(&e, "open", Some(path)))
         }

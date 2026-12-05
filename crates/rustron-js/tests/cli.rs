@@ -48,17 +48,41 @@ fn eval_needs_an_argument() {
 }
 
 #[test]
-fn unreadable_entry_prints_the_real_error() {
+fn directory_entry_is_not_found_like_node() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let out = rustron_node(&[dir]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1));
-    assert!(!stderr.contains("Cannot find module"), "stderr: {stderr}");
-    // Linux reads a directory as EISDIR; Windows refuses to open it.
-    if cfg!(unix) {
-        assert!(
-            stderr.contains("Error: EISDIR: illegal operation on a directory, read"),
-            "stderr: {stderr}"
-        );
+    assert!(
+        stderr.contains(&format!("Error: Cannot find module '{dir}'")),
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_entry_prints_the_real_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root reads the file anyway.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("note: running as root; skipping the EACCES case");
+        return;
     }
+    let dir = std::env::temp_dir().join(format!("rustron-cli-eacces-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("noperm.js");
+    std::fs::write(&file, "console.log('read')").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let out = rustron_node(&[file.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr.contains(&format!(
+            "Error: EACCES: permission denied, open '{}'",
+            file.display()
+        )),
+        "stderr: {stderr}"
+    );
 }
