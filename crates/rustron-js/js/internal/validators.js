@@ -20,8 +20,9 @@
 
 'use strict';
 
-// Node's argument validators (lib/internal/validators.js), the ones the built-ins here use. Each
-// throws Node's coded error (internal/errors.js `codes`) with Node's message.
+// Adapted from Node v24.22.3 lib/internal/validators.js: the validators the built-ins here use.
+// Each throws Node's coded error (internal/errors.js `codes`) with Node's message. Changes: no
+// hideStackFrames, and only this subset.
 
 const { codes } = require('internal/errors');
 

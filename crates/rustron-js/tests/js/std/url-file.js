@@ -38,3 +38,15 @@ console.log(parsed.protocol, parsed.auth, parsed.host, parsed.port, parsed.hostn
 console.log(parsed.query);
 console.log(url.parse('/relative?x=1').pathname, url.parse('//h/p', false, true).host);
 console.log(url.resolve('http://a/b/c', '../d'), url.resolve('/one/two', 'three'));
+
+// format(URL, { unicode }) decodes a punycode host.
+const idn = new URL('http://user:pw@xn--lxadjcdq3a.com/a?q#h');
+console.log(url.format(idn, { unicode: true }), url.format(idn, { unicode: true, auth: false, search: false, fragment: false }), url.format(idn));
+
+// fileURLToPath takes URL-like objects (Node's duck typing), but not legacy Url objects.
+console.log(fileURLToPath({ href: 'file:///tmp/a%20b', protocol: 'file:', hostname: '', pathname: '/tmp/a%20b' }, { windows: false }));
+try {
+  fileURLToPath(url.parse('file:///x'));
+} catch (err) {
+  console.log(err.code);
+}

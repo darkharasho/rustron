@@ -11,6 +11,7 @@ monitor: later
 handled: later
 ERR_INVALID_ARG_TYPE
 1
+stopped: rejected AbortError
 once: [ 1, 2 ]
 aborted: AbortError ABORT_ERR
 once error: rejected

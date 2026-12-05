@@ -50,6 +50,7 @@ function warn(message) {
 const counts = new Map();
 const timers = new Map();
 
+// Node's formatTime (lib/internal/console/constructor.js, v24.22.3; MIT, see js/LICENSES-node.md).
 function formatTime(ms) {
   let hours = 0;
   let minutes = 0;

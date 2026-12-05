@@ -14,3 +14,6 @@ http: user:pass host.com:8080 8080 host.com #hash ?query=string /p/a/t/h /p/a/t/
 [Object: null prototype] { query: 'string' }
 /relative h
 http://a/d /one/three
+http://user:pw@ζβειΰνζ.com/a?q#h http://ζβειΰνζ.com/a http://user:pw@xn--lxadjcdq3a.com/a?q#h
+/tmp/a b
+ERR_INVALID_ARG_TYPE

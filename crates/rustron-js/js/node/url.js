@@ -121,8 +121,9 @@ const slashedProtocol = new SafeSet([
   'wss:',
 ]);
 
-function isURL(value) {
-  return value !== null && typeof value === 'object' && value instanceof URL;
+// Node's check (lib/internal/url.js isURL): a URL or a URL-like object, but not a legacy Url.
+function isURL(self) {
+  return Boolean(self?.href && self.protocol && self.auth === undefined && self.path === undefined);
 }
 
 function domainToASCII(domain) {
@@ -290,13 +291,23 @@ function _pathToFileURL(filepath, options = kEmptyObject) {
 function formatURL(href, fragment, unicode, search, auth) {
   const url = new URL(href);
   if (!fragment) url.hash = '';
-  if (unicode && url.hostname !== '') url.hostname = domainToUnicode(url.hostname);
   if (!search) url.search = '';
   if (!auth) {
     url.username = '';
     url.password = '';
   }
-  return url.href;
+  let out = url.href;
+  if (unicode && url.hostname !== '') {
+    // The hostname setter would encode the host again, so the decoded one goes into the href.
+    let prefix = `${url.protocol}//`;
+    if (url.username !== '' || url.password !== '') {
+      prefix += `${url.username}${url.password !== '' ? `:${url.password}` : ''}@`;
+    }
+    if (StringPrototypeStartsWith(out, prefix + url.hostname)) {
+      out = prefix + domainToUnicode(url.hostname) + StringPrototypeSlice(out, prefix.length + url.hostname.length);
+    }
+  }
+  return out;
 }
 
 const kEmptyObject = ObjectFreeze({ __proto__: null });

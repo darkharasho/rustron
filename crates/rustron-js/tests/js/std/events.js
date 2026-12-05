@@ -108,3 +108,12 @@ console.log(m.getMaxListeners());
   await new Promise((r) => setTimeout(r, 5));
   console.log(events.listenerCount(s, 'go'), events.getEventListeners(s, 'go').length);
 })();
+
+// events.once rejects on abort even if an earlier abort listener stops propagation.
+{
+  const ac = new AbortController();
+  ac.signal.addEventListener('abort', (e) => e.stopImmediatePropagation());
+  const p = once(new EventEmitter(), 'never', { signal: ac.signal });
+  ac.abort();
+  p.then(() => console.log('stopped: resolved'), (err) => console.log('stopped: rejected', err.name));
+}

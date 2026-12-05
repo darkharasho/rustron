@@ -148,7 +148,11 @@ function addAbortListener(signal, listener) {
   if (signal.aborted) {
     require('internal/timers').globals.queueMicrotask(() => listener());
   } else {
-    signal.addEventListener('abort', listener, { __proto__: null, once: true });
+    signal.addEventListener('abort', listener, {
+      __proto__: null,
+      once: true,
+      [lazyEventTarget().kResistStopPropagation]: true,
+    });
     removeEventListener = () => {
       signal.removeEventListener('abort', listener);
     };
@@ -1110,7 +1114,7 @@ async function once(emitter, name, options = kEmptyObject) {
       resolve(args);
     };
 
-    const opts = { __proto__: null, once: true };
+    const opts = { __proto__: null, once: true, [lazyEventTarget().kResistStopPropagation]: true };
     eventTargetAgnosticAddListener(emitter, name, resolver, opts);
     if (name !== 'error' && typeof emitter.once === 'function') {
       // EventTarget does not have `error` event semantics like Node
@@ -1124,7 +1128,8 @@ async function once(emitter, name, options = kEmptyObject) {
     }
     if (signal != null) {
       eventTargetAgnosticAddListener(
-        signal, 'abort', abortListener, { __proto__: null, once: true });
+        signal, 'abort', abortListener,
+        { __proto__: null, once: true, [lazyEventTarget().kResistStopPropagation]: true });
     }
   });
 }

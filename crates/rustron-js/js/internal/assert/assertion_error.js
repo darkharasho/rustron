@@ -20,9 +20,10 @@
 
 'use strict';
 
-// assert.AssertionError, with Node's properties (`code` 'ERR_ASSERTION', `actual`, `expected`,
-// `operator`, `generatedMessage`, `name`, `diff`) and `toString`. A generated message names the
-// comparison and shows both values with util.inspect, but without Node's line diff.
+// Adapted from Node v24.22.3 lib/internal/assert/assertion_error.js: assert.AssertionError, with
+// Node's properties (`code` 'ERR_ASSERTION', `actual`, `expected`, `operator`,
+// `generatedMessage`, `name`, `diff`) and `toString`. Changes: a generated message names the
+// comparison and shows both values with util.inspect, without Node's line diff.
 
 const { inspect } = require('internal/util/inspect');
 const { validateObject } = require('internal/validators');

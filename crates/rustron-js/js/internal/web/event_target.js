@@ -150,14 +150,19 @@ for (const [name, value] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 
   Object.defineProperty(Event.prototype, name, { value, enumerable: true });
 }
 
+// An internal listener option (Node's): the listener still runs after an earlier one called
+// stopImmediatePropagation(), as events.once's abort listener must.
+const kResistStopPropagation = Symbol('kResistStopPropagation');
+
 function listenerOptions(options) {
-  if (typeof options === 'boolean') return { capture: options, once: false, passive: false, signal: undefined };
-  if (options === null || options === undefined) return { capture: false, once: false, passive: false, signal: undefined };
+  if (typeof options === 'boolean') return { capture: options, once: false, passive: false, signal: undefined, resist: false };
+  if (options === null || options === undefined) return { capture: false, once: false, passive: false, signal: undefined, resist: false };
   return {
     capture: Boolean(options.capture),
     once: Boolean(options.once),
     passive: Boolean(options.passive),
     signal: options.signal,
+    resist: Boolean(options[kResistStopPropagation]),
   };
 }
 
@@ -191,7 +196,7 @@ class EventTarget {
     if (arguments.length < 2) throw missingArgs(arguments.length === 0 ? 'type' : 'listener');
     validateListener(listener);
     if (listener === null) return;
-    const { capture, once, passive, signal } = listenerOptions(options);
+    const { capture, once, passive, signal, resist } = listenerOptions(options);
     if (signal !== undefined && signal !== null && signal.aborted) return;
     type = `${type}`;
     let list = this.#listeners.get(type);
@@ -200,7 +205,7 @@ class EventTarget {
       this.#listeners.set(type, list);
     }
     if (list.some((entry) => entry.listener === listener && entry.capture === capture)) return;
-    list.push({ listener, capture, once, passive, removed: false });
+    list.push({ listener, capture, once, passive, resist, removed: false });
     if (signal !== undefined && signal !== null) {
       signal.addEventListener('abort', () => this.removeEventListener(type, listener, { capture }), { once: true });
     }
@@ -224,7 +229,7 @@ class EventTarget {
     beginDispatch(event, this);
     try {
       for (const entry of list === undefined ? [] : [...list]) {
-        if (entry.removed) continue;
+        if (entry.removed || (stoppedImmediately(event) && !entry.resist)) continue;
         if (entry.once) this.removeEventListener(event.type, entry.listener, { capture: entry.capture });
         setPassive(event, entry.passive);
         try {
@@ -234,7 +239,6 @@ class EventTarget {
         } catch (err) {
           reportListenerError(err);
         }
-        if (stoppedImmediately(event)) break;
       }
     } finally {
       endDispatch(event);
@@ -270,4 +274,12 @@ function trustedEvent(type) {
   return markTrusted(new Event(type));
 }
 
-module.exports = { Event, EventTarget, CustomEvent, trustedEvent, listenersOf, isEventTarget };
+module.exports = {
+  Event,
+  EventTarget,
+  CustomEvent,
+  trustedEvent,
+  listenersOf,
+  isEventTarget,
+  kResistStopPropagation,
+};

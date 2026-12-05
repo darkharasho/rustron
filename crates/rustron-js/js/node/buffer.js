@@ -178,6 +178,8 @@ Buffer.isEncoding = function isEncoding(encoding) {
 };
 
 // Node's util.inspect output: `<Buffer 68 69 ... 10 more bytes>`, then any extra own properties.
+// Adapted from Node v24.22.3 lib/buffer.js `Buffer.prototype[customInspectSymbol]` (MIT, see
+// js/LICENSES-node.md).
 const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom');
 Buffer.prototype[customInspectSymbol] = function inspect(recurseTimes, ctx) {
   const max = module.exports.INSPECT_MAX_BYTES;

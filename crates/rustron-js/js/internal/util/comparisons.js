@@ -99,10 +99,9 @@ const assert = {
   },
 };
 
-let webUrl;
-function isURL(value) {
-  webUrl ??= require('internal/web/url');
-  return value !== null && typeof value === 'object' && value instanceof webUrl.URL;
+// Node's check (lib/internal/url.js isURL): a URL or a URL-like object, but not a legacy Url.
+function isURL(self) {
+  return Boolean(self?.href && self.protocol && self.auth === undefined && self.path === undefined);
 }
 
 const { Buffer } = require('internal/loader').requireBuiltin('buffer');
