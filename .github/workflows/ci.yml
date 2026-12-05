@@ -19,12 +19,20 @@
 #     installer and media, not needed here.
 #   - Toolchain: rust-toolchain.toml (copy of Servo's, 1.99.1) is honoured by rustup.
 #
+# Release: pushing a v* tag signs the Windows files with Azure Artifact Signing (account
+# darkharasho-signing, profile public-trust; secrets AZURE_TENANT_ID/CLIENT_ID/CLIENT_SECRET), checks
+# each signature is Valid, and the release job attaches both zips to the tag's GitHub release.
+# Signature checks never print the signer: it is a personal name.
+#
 # Runtime files: rustron-host enables servo's "bundled" feature (-> baked-in-resources), so the
 # Servo resources/ directory is compiled into the binary and is NOT shipped in the artifact.
 name: CI
 
 on:
   push:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -136,9 +144,73 @@ jobs:
             done
           fi
 
+      # Fail before signing rather than ship an unsigned release.
+      - name: Check the Windows signing secrets are set
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          for v in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
+            [ -n "${!v}" ] || { echo "::error::Secret $v is not set"; exit 1; }
+          done
+
+      - name: Sign Windows files
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: darkharasho-signing
+          certificate-profile-name: public-trust
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe,dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the Windows files are signed
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist -Include *.exe,*.dll -Recurse
+          if ($files.Count -ne 4) { Write-Error "Expected 4 files in dist/, found $($files.Count)"; exit 1 }
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            Write-Host "$($f.Name): $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { Write-Error "$($f.Name) is not validly signed"; exit 1 }
+          }
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: rustron-m1-${{ matrix.name }}
           path: dist/
           if-no-files-found: error
+
+  # Runs only after both builds (and the Windows signature check) pass.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Attach zips to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          for os in linux windows; do
+            (cd "artifacts/rustron-m1-$os" && chmod +x rustron-host* rustron-bench* && zip -q -r "$GITHUB_WORKSPACE/rustron-$TAG-$os-x86_64.zip" .)
+          done
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --verify-tag --title "$TAG" --notes "Built by CI from $TAG."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber rustron-"$TAG"-*.zip
