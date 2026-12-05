@@ -1053,9 +1053,10 @@ fn readlink(args: &mut Args) -> Result<OpValue, OpError> {
 
 /// libuv's readlink reports ERROR_NOT_A_REPARSE_POINT (4390, Windows: not a link) as EINVAL, as
 /// POSIX does. No POSIX errno is that large, so this is the same everywhere.
-/// On Windows, listing a file fails as a missing path; libuv reports ENOTDIR, as POSIX does.
+/// On Windows, listing a file fails with an error that translates to ENOENT (ERROR_DIRECTORY or
+/// a missing path); libuv reports ENOTDIR, as POSIX does.
 fn scandir_error(err: io::Error, dir: &Path) -> io::Error {
-    if cfg!(windows) && err.kind() == io::ErrorKind::NotFound && dir.is_file() {
+    if cfg!(windows) && dir.is_file() {
         return io::ErrorKind::NotADirectory.into();
     }
     err
