@@ -234,10 +234,12 @@ let mainRecord = null;
 let mainEvaluation = null;
 
 // Runs the main script as an ES module. Its evaluation promise is otherwise left alone: a
-// rejection is an unhandled rejection, which is fatal.
+// rejection is an unhandled rejection, which is fatal. Node evaluates the main module inside the
+// microtask queue, so the promise jobs it queues all run before its first process.nextTick.
 function runMain(path) {
   mainRecord = linkESM(path, false);
   mainEvaluation = ops.moduleEvaluate(mainRecord);
+  ops.runMicrotasks();
 }
 
 // The main module's URL if its evaluation is still pending (a top-level await that never
