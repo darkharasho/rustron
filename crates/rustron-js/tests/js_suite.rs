@@ -48,6 +48,8 @@ js_areas! {
     globals,
     std,
     sys,
+    child_process,
+    stream,
 }
 
 #[derive(Debug, Default)]

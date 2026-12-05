@@ -220,6 +220,7 @@ function addNumericalSeparator(val) {
 }
 
 E('ERR_AMBIGUOUS_ARGUMENT', 'The "%s" argument is ambiguous. %s', TypeError);
+E('ERR_CHILD_PROCESS_STDIO_MAXBUFFER', '%s maxBuffer length exceeded', RangeError);
 E('ERR_CRYPTO_HASH_FINALIZED', 'Digest already called', Error);
 E('ERR_CRYPTO_INVALID_DIGEST', 'Invalid digest: %s', TypeError);
 E('ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH', 'Input buffers must have the same byte length', RangeError);
@@ -322,6 +323,7 @@ E('ERR_UNHANDLED_ERROR', (err = undefined) => {
   if (err === undefined) return msg;
   return `${msg} (${err})`;
 }, Error);
+E('ERR_UNKNOWN_SIGNAL', 'Unknown signal: %s', TypeError);
 
 // Node's SystemError (`SystemError [ERR_FS_EISDIR]: Path is a directory: rm returned EISDIR (is a
 // directory) /x`): `prefix` is the code's message, and `context` is `{ code, message, path, dest,
@@ -361,6 +363,17 @@ function systemError(key, prefix, context) {
   return err;
 }
 
+// Node's ErrnoException: `<syscall> <code>` for a libuv error (`raw` is an op error's plain
+// `{ code, errno }`), as in `spawn ENOENT` or `write EPIPE`.
+function errnoException(raw, syscall, original = undefined) {
+  const message = original ? `${syscall} ${raw.code} ${original}` : `${syscall} ${raw.code}`;
+  const err = new Error(message);
+  err.errno = raw.errno;
+  err.code = raw.code;
+  err.syscall = syscall;
+  return err;
+}
+
 // Node's AbortError (not the DOMException of the same name).
 class AbortError extends Error {
   constructor(message = 'The operation was aborted', options = undefined) {
@@ -375,6 +388,7 @@ class AbortError extends Error {
 
 module.exports = {
   fromOpError,
+  errnoException,
   systemError,
   formatStack,
   coded,

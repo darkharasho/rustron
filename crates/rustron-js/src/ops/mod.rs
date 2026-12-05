@@ -9,9 +9,11 @@
 //! the result, or rejects with the same plain error object, once the future completes. Futures
 //! run on the event loop's current-thread Tokio runtime, so they can use Tokio's I/O and timers.
 
+mod child;
 mod crypto;
 mod errno;
 mod fs;
+pub(crate) mod io;
 mod loader;
 mod os;
 pub(crate) mod process;
@@ -75,6 +77,18 @@ impl OpError {
             path: path.map(|p| p.to_string_lossy().into_owned()),
             dest: None,
             message: sys.message,
+        }
+    }
+
+    /// The system error libuv calls `code` (such as `ESRCH`), from `syscall`.
+    pub(crate) fn sys(code: &'static str, syscall: &str) -> OpError {
+        let sys = errno::known(code);
+        OpError {
+            code: Some(sys.code),
+            errno: Some(sys.errno),
+            syscall: Some(syscall.to_owned()),
+            message: sys.message,
+            ..OpError::default()
         }
     }
 
@@ -243,7 +257,8 @@ pub type AsyncOp =
 #[derive(Default)]
 pub struct OpRegistry {
     sync: Vec<(&'static str, SyncOp)>,
-    async_: Vec<(&'static str, AsyncOp)>,
+    /// (name, op, weak)
+    async_: Vec<(&'static str, AsyncOp, bool)>,
 }
 
 impl OpRegistry {
@@ -257,12 +272,21 @@ impl OpRegistry {
     /// taken.
     pub fn async_op(&mut self, name: &'static str, f: AsyncOp) {
         self.check_free(name);
-        self.async_.push((name, f));
+        self.async_.push((name, f, false));
+    }
+
+    /// Registers a weak async op: its pending promise does not keep the loop alive by itself. It
+    /// is for an op that waits on something that holds its own liveness handle (a pipe being read,
+    /// a running child), so that `unref()` on that thing lets the process exit while the op is
+    /// pending. Panics if `name` is already taken.
+    pub fn async_op_weak(&mut self, name: &'static str, f: AsyncOp) {
+        self.check_free(name);
+        self.async_.push((name, f, true));
     }
 
     fn check_free(&self, name: &str) {
         let taken = self.sync.iter().any(|(n, _)| *n == name)
-            || self.async_.iter().any(|(n, _)| *n == name);
+            || self.async_.iter().any(|(n, _, _)| *n == name);
         assert!(!taken, "op {name} registered twice");
     }
 
@@ -270,15 +294,17 @@ impl OpRegistry {
         &self.sync
     }
 
-    pub(crate) fn async_ops(&self) -> &[(&'static str, AsyncOp)] {
+    pub(crate) fn async_ops(&self) -> &[(&'static str, AsyncOp, bool)] {
         &self.async_
     }
 
     /// Every built-in op.
     pub(crate) fn builtin() -> OpRegistry {
         let mut registry = OpRegistry::default();
+        child::register(&mut registry);
         crypto::register(&mut registry);
         fs::register(&mut registry);
+        io::register(&mut registry);
         loader::register(&mut registry);
         os::register(&mut registry);
         process::register(&mut registry);

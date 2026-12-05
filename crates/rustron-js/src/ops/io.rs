@@ -1,0 +1,229 @@
+//! Byte streams JS reads and writes by resource id: a child's stdio pipes now, sockets later.
+//! `internal/stream_rid.js` wraps them as Node streams.
+//!
+//! Ops:
+//! - `ioRead(rid, size)` resolves to a `Uint8Array` of at most `size` bytes, or `null` at the end
+//!   of the stream (or once it is closed). It is weak: while it is pending the stream holds a
+//!   liveness handle, ref'd unless JS unref'd the stream, as a libuv handle is active only while
+//!   it reads;
+//! - `ioWrite(rid, bytes)` resolves once all of `bytes` is written. Like a libuv write request it
+//!   keeps the loop alive whether or not the stream is ref'd;
+//! - `ioClose(rid)` closes both directions; a pending read then resolves to `null` and a pending
+//!   write fails with `EPIPE`;
+//! - `ioRef(rid, refed)` refs or unrefs the stream.
+
+use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
+use std::io;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use super::{HandleId, OpError, OpRegistry, OpState, OpValue};
+
+pub(super) fn register(registry: &mut OpRegistry) {
+    registry.async_op_weak("ioRead", io_read);
+    registry.async_op("ioWrite", io_write);
+    registry.sync("ioClose", io_close);
+    registry.sync("ioRef", io_ref);
+}
+
+type Reader = Box<dyn AsyncRead + Unpin>;
+type Writer = Box<dyn AsyncWrite + Unpin>;
+
+/// One stream's halves and state. Futures borrow a half only inside one poll, so `ioClose` can
+/// drop it while a read or write is pending.
+#[derive(Default)]
+struct IoStream {
+    reader: RefCell<Option<Reader>>,
+    writer: RefCell<Option<Writer>>,
+    /// The tasks of the pending read and write, woken when the stream closes.
+    read_waker: RefCell<Option<Waker>>,
+    write_waker: RefCell<Option<Waker>>,
+    /// The liveness handle of the pending read.
+    reading: Cell<Option<HandleId>>,
+    unrefed: Cell<bool>,
+}
+
+/// The resource-table entry of a stream.
+#[derive(Clone)]
+pub(crate) struct IoResource(Rc<IoStream>);
+
+impl IoResource {
+    pub(crate) fn reader(reader: impl AsyncRead + Unpin + 'static) -> IoResource {
+        let stream = IoStream::default();
+        *stream.reader.borrow_mut() = Some(Box::new(reader));
+        IoResource(Rc::new(stream))
+    }
+
+    pub(crate) fn writer(writer: impl AsyncWrite + Unpin + 'static) -> IoResource {
+        let stream = IoStream::default();
+        *stream.writer.borrow_mut() = Some(Box::new(writer));
+        IoResource(Rc::new(stream))
+    }
+}
+
+fn bad_rid(syscall: &str) -> OpError {
+    OpError::sys("EBADF", syscall)
+}
+
+fn rid_arg(args: &[OpValue]) -> Option<u32> {
+    match args.first() {
+        Some(OpValue::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => {
+            Some(*n as u32)
+        }
+        _ => None,
+    }
+}
+
+fn stream(state: &mut OpState, args: &[OpValue], syscall: &str) -> Result<IoResource, OpError> {
+    rid_arg(args)
+        .and_then(|rid| state.resources.get::<IoResource>(rid))
+        .cloned()
+        .ok_or_else(|| bad_rid(syscall))
+}
+
+fn io_read(
+    state: Rc<RefCell<OpState>>,
+    args: Vec<OpValue>,
+) -> super::LocalBoxFuture<'static, Result<OpValue, OpError>> {
+    let started = (|| {
+        let size = match args.get(1) {
+            Some(OpValue::Number(n)) if *n >= 1.0 && *n <= (1u32 << 30) as f64 => *n as usize,
+            _ => {
+                return Err(OpError::with_code(
+                    "ERR_INVALID_ARG_VALUE",
+                    "The \"size\" argument must be a positive number",
+                ))
+            }
+        };
+        let mut st = state.borrow_mut();
+        let IoResource(io) = stream(&mut st, &args, "read")?;
+        if io.reading.get().is_some() {
+            return Err(OpError::with_code(
+                "ERR_INVALID_STATE",
+                "A read is already pending on this stream",
+            ));
+        }
+        let handle = st.ref_handle();
+        if io.unrefed.get() {
+            st.unref_handle(handle);
+        }
+        io.reading.set(Some(handle));
+        Ok((io, size))
+    })();
+    Box::pin(async move {
+        let (io, size) = started?;
+        let mut buf = vec![0u8; size];
+        let result = poll_fn(|cx| {
+            let mut reader = io.reader.borrow_mut();
+            let Some(reader) = reader.as_mut() else {
+                return Poll::Ready(Ok(0));
+            };
+            let mut read_buf = ReadBuf::new(&mut buf);
+            match Pin::new(reader).poll_read(cx, &mut read_buf) {
+                Poll::Ready(Ok(())) => Poll::Ready(Ok(read_buf.filled().len())),
+                Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                Poll::Pending => {
+                    *io.read_waker.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        io.read_waker.borrow_mut().take();
+        if let Some(handle) = io.reading.take() {
+            state.borrow_mut().release(handle);
+        }
+        match result {
+            Ok(0) => Ok(OpValue::Null),
+            Ok(n) => {
+                buf.truncate(n);
+                Ok(OpValue::Bytes(buf))
+            }
+            Err(e) => Err(OpError::from_io(&e, "read", None)),
+        }
+    })
+}
+
+fn io_write(
+    state: Rc<RefCell<OpState>>,
+    args: Vec<OpValue>,
+) -> super::LocalBoxFuture<'static, Result<OpValue, OpError>> {
+    let started = stream(&mut state.borrow_mut(), &args, "write");
+    Box::pin(async move {
+        let IoResource(io) = started?;
+        let bytes = match args.into_iter().nth(1) {
+            Some(OpValue::Bytes(b)) => b,
+            Some(OpValue::String(s)) => s.into_bytes(),
+            _ => {
+                return Err(OpError::with_code(
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"data\" argument must be a string or Uint8Array",
+                ))
+            }
+        };
+        let epipe = || io::Error::from(io::ErrorKind::BrokenPipe);
+        let mut written = 0;
+        let result = poll_fn(|cx| {
+            let mut writer = io.writer.borrow_mut();
+            loop {
+                let Some(w) = writer.as_mut() else {
+                    return Poll::Ready(Err(epipe()));
+                };
+                if written == bytes.len() {
+                    return Pin::new(w).poll_flush(cx);
+                }
+                match Pin::new(w).poll_write(cx, &bytes[written..]) {
+                    Poll::Ready(Ok(0)) => return Poll::Ready(Err(epipe())),
+                    Poll::Ready(Ok(n)) => written += n,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => {
+                        *io.write_waker.borrow_mut() = Some(cx.waker().clone());
+                        return Poll::Pending;
+                    }
+                }
+            }
+        })
+        .await;
+        io.write_waker.borrow_mut().take();
+        result
+            .map(|()| OpValue::Undefined)
+            .map_err(|e| OpError::from_io(&e, "write", None))
+    })
+}
+
+fn io_close(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let Some(IoResource(io)) =
+        rid_arg(&args).and_then(|rid| state.resources.take::<IoResource>(rid))
+    else {
+        return Err(bad_rid("close"));
+    };
+    io.reader.borrow_mut().take();
+    io.writer.borrow_mut().take();
+    if let Some(handle) = io.reading.take() {
+        state.release(handle);
+    }
+    for waker in [&io.read_waker, &io.write_waker] {
+        if let Some(waker) = waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+    Ok(OpValue::Undefined)
+}
+
+fn io_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let IoResource(io) = stream(state, &args, "ref")?;
+    let refed = !matches!(args.get(1), Some(OpValue::Bool(false)));
+    io.unrefed.set(!refed);
+    if let Some(handle) = io.reading.get() {
+        if refed {
+            state.reref_handle(handle);
+        } else {
+            state.unref_handle(handle);
+        }
+    }
+    Ok(OpValue::Undefined)
+}

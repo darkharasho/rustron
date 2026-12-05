@@ -470,7 +470,7 @@ unsafe fn make_ops_object(cx: &mut JSContext, registry: &OpRegistry) -> *mut JSO
         .async_ops()
         .iter()
         .enumerate()
-        .map(|(i, (name, _))| (*name, async_op_native as NativeFn, Some(i as i32)));
+        .map(|(i, (name, _, _))| (*name, async_op_native as NativeFn, Some(i as i32)));
     let engine = std::iter::once(("compileFunction", compile_function as NativeFn))
         .chain(modules::NATIVES.iter().copied())
         .chain(host::NATIVES.iter().copied())
@@ -553,7 +553,10 @@ unsafe extern "C" fn op_native(raw: *mut RawJSContext, argc: u32, vp: *mut Value
             return false;
         };
         let mut cx = JSContext::from_ptr(NonNull::new(raw).unwrap());
-        let result = op(&mut ctx.state.borrow_mut(), values);
+        let result = {
+            let _tokio = ctx.event_loop.enter();
+            op(&mut ctx.state.borrow_mut(), values)
+        };
         match result {
             Ok(value) => from_op_value(&mut cx, &value, args.rval()),
             Err(err) => {
@@ -577,7 +580,7 @@ unsafe extern "C" fn async_op_native(raw: *mut RawJSContext, argc: u32, vp: *mut
     let args = CallArgs::from_vp(vp, argc);
     let index = (*GetFunctionNativeReserved(args.callee(), 0)).to_int32() as usize;
     let ctx = &*(JS_GetContextPrivate(raw) as *const OpContext);
-    let (name, op) = ctx.registry.async_ops()[index];
+    let (name, op, weak) = ctx.registry.async_ops()[index];
     guarded(raw, name, || {
         let Some(values) = op_args(raw, name, &args) else {
             return false;
@@ -589,7 +592,8 @@ unsafe extern "C" fn async_op_native(raw: *mut RawJSContext, argc: u32, vp: *mut
         rooted!(in(raw) let promise = promise);
         let id = ctx.roots.add_promise(promise.get());
         let state = ctx.state.clone();
-        ctx.event_loop.spawn(id, name, move || op(state, values));
+        ctx.event_loop
+            .spawn(id, name, weak, move || op(state, values));
         args.rval().set(ObjectValue(promise.get()));
         true
     })

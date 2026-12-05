@@ -8,7 +8,10 @@
 //! 3. completed async ops, settling their promises, each followed by a checkpoint;
 //! 4. the immediates queued before this phase, each followed by a checkpoint.
 //!
-//! The loop ends when no handle is ref'd and no async op is pending.
+//! The loop ends when no handle is ref'd and no async op is pending. A weak op (one registered with
+//! [`OpRegistry::async_op_weak`](crate::ops::OpRegistry::async_op_weak), such as a read from a pipe
+//! or the wait for a child) does not count: what it waits on holds a liveness handle instead, so
+//! `unref()` can let the process exit while it is pending.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -29,16 +32,29 @@ use crate::ops::{LocalBoxFuture, OpError, OpValue};
 /// The id of the promise an async op settles.
 pub(crate) type PromiseId = u32;
 
-type Completion = (PromiseId, Result<OpValue, OpError>);
+/// A settled op: its promise, its result, and whether it was weak.
+type Completion = (PromiseId, Result<OpValue, OpError>, bool);
 
 pub(crate) struct EventLoop {
-    // Dropped first: pending op futures go before the runtime that drives them.
     local: LocalSet,
-    runtime: tokio::runtime::Runtime,
+    /// Always `Some` until dropped.
+    runtime: Option<tokio::runtime::Runtime>,
     completions: Rc<RefCell<VecDeque<Completion>>>,
     completed: Rc<Notify>,
-    /// Async ops spawned and not yet settled.
+    /// Async ops spawned and not yet settled, except weak ones.
     pending: Cell<usize>,
+}
+
+impl Drop for EventLoop {
+    fn drop(&mut self) {
+        // Pending op futures go before the runtime that drives them.
+        drop(std::mem::take(&mut self.local));
+        // Blocking-pool work still running (a weak op's blocking read from a pipe on Windows,
+        // whose writer outlives us) is left to finish on its own instead of being waited for.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl EventLoop {
@@ -49,27 +65,43 @@ impl EventLoop {
             .context("starting the Tokio runtime")?;
         Ok(EventLoop {
             local: LocalSet::new(),
-            runtime,
+            runtime: Some(runtime),
             completions: Rc::default(),
             completed: Rc::default(),
             pending: Cell::new(0),
         })
     }
 
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime
+            .as_ref()
+            .expect("the runtime lives until the loop drops")
+    }
+
+    /// Makes Tokio's runtime current until the guard drops, so a sync op can create Tokio I/O
+    /// objects (a child process, its pipes) that async ops then drive.
+    pub(crate) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.runtime().enter()
+    }
+
     /// Runs `start` (an async op, which may call Tokio when it builds its future) and spawns the
-    /// future; its result settles promise `id`. A panic in the future rejects the promise.
+    /// future; its result settles promise `id`. A panic in the future rejects the promise. Unless
+    /// `weak`, the op keeps the loop alive until it settles.
     pub(crate) fn spawn(
         &self,
         id: PromiseId,
         name: &'static str,
+        weak: bool,
         start: impl FnOnce() -> LocalBoxFuture<'static, Result<OpValue, OpError>>,
     ) {
         let future = {
-            let _runtime = self.runtime.enter();
+            let _runtime = self.runtime().enter();
             let _local = self.local.enter();
             start()
         };
-        self.pending.set(self.pending.get() + 1);
+        if !weak {
+            self.pending.set(self.pending.get() + 1);
+        }
         let completions = self.completions.clone();
         let completed = self.completed.clone();
         self.local.spawn_local(async move {
@@ -79,7 +111,7 @@ impl EventLoop {
                     ..OpError::default()
                 })
             });
-            completions.borrow_mut().push_back((id, result));
+            completions.borrow_mut().push_back((id, result, weak));
             completed.notify_one();
         });
     }
@@ -89,7 +121,7 @@ impl EventLoop {
     fn wait(&self, deadline: Option<Instant>) {
         let completions = &self.completions;
         let completed = &self.completed;
-        self.runtime.block_on(self.local.run_until(async move {
+        self.runtime().block_on(self.local.run_until(async move {
             tokio::task::yield_now().await;
             if !completions.borrow().is_empty() {
                 return;
@@ -104,10 +136,12 @@ impl EventLoop {
         }));
     }
 
-    fn take_completion(&self) -> Option<Completion> {
-        let completion = self.completions.borrow_mut().pop_front()?;
-        self.pending.set(self.pending.get() - 1);
-        Some(completion)
+    fn take_completion(&self) -> Option<(PromiseId, Result<OpValue, OpError>)> {
+        let (id, result, weak) = self.completions.borrow_mut().pop_front()?;
+        if !weak {
+            self.pending.set(self.pending.get() - 1);
+        }
+        Some((id, result))
     }
 
     fn has_completions(&self) -> bool {
@@ -240,6 +274,7 @@ mod tests {
     fn run_loop(main: &str) -> Result<Vec<OpValue>, JsError> {
         let mut registry = OpRegistry::default();
         registry.async_op("sleepEcho", sleep_echo);
+        registry.async_op_weak("weakSleepEcho", sleep_echo);
         registry.async_op("failLater", fail_later);
         registry.async_op("panicLater", panic_later);
         registry.sync("record", record);
@@ -280,6 +315,19 @@ mod tests {
             recorded,
             vec![OpValue::Bool(true), OpValue::Number(1.0), s("slow")]
         );
+    }
+
+    #[test]
+    fn weak_ops_do_not_keep_the_loop_alive_but_settle_while_it_runs() {
+        let started = Instant::now();
+        let recorded = run_loop(
+            "ops.weakSleepEcho(5000, 'never').then((v) => ops.record(v)); \
+             ops.weakSleepEcho(1, 'weak').then((v) => ops.record(v)); \
+             ops.sleepEcho(30, 'strong').then((v) => ops.record(v));",
+        )
+        .unwrap();
+        assert_eq!(recorded, vec![s("weak"), s("strong")]);
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

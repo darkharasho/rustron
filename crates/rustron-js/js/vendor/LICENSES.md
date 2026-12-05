@@ -8,6 +8,7 @@ esbuild bundle and starts with the licences of the packages in it.
 | `base64-js` | 1.5.1 | MIT | `js/vendor/buffer.js` |
 | `buffer` | 6.0.3 | MIT | `js/vendor/buffer.js` |
 | `ieee754` | 1.2.1 | BSD-3-Clause | `js/vendor/buffer.js` |
+| `readable-stream` | 4.8.0 | MIT | `js/vendor/readable-stream.js` |
 | `safe-buffer` | 5.2.1 | MIT | `js/vendor/string_decoder.js` |
 | `string_decoder` | 1.3.0 | MIT | `js/vendor/string_decoder.js` |
 

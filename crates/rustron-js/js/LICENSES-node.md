@@ -29,3 +29,5 @@ or narwhal.js one it carries) and a note saying what changed.
 | `js/node/crypto.js` (`Hash`, `Hmac`, `randomBytes`, `randomInt`) | parts of `lib/internal/crypto/hash.js` and `lib/internal/crypto/random.js` |
 | `js/node/zlib.js` (option checks, `constants`) | part of `lib/zlib.js` |
 | `js/internal/fs/cp.js` | `lib/internal/fs/cp/cp.js`, `lib/internal/fs/cp/cp-sync.js` and part of `lib/internal/fs/utils.js` |
+| `js/node/child_process.js` | `lib/child_process.js` and part of `lib/internal/child_process.js` |
+| `js/internal/errors.js` (`errnoException`) | part of `lib/internal/errors.js` (`ErrnoException`) |

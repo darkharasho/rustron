@@ -242,7 +242,8 @@ fn code_for_kind(kind: io::ErrorKind) -> Option<&'static str> {
     })
 }
 
-fn known(code: &'static str) -> SysError {
+/// The system error libuv calls `code`. Panics if `code` is not in the table.
+pub(super) fn known(code: &'static str) -> SysError {
     SysError {
         code: code.to_owned(),
         errno: errno_for(code).expect("code is in the table"),

@@ -15,14 +15,32 @@ const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, '..', 'js', 'vendor');
 const require = createRequire(import.meta.url);
 
-// File name under js/vendor -> npm package.
+// File name under js/vendor -> npm package, or { name, entry } to bundle from a file of the
+// package other than its main one.
 const PACKAGES = {
   buffer: 'buffer',
   string_decoder: 'string_decoder',
+  // lib/stream.js is the shape of Node's node:stream (the legacy Stream with Readable, pipeline,
+  // promises... on it); the main entry would load node:stream itself first.
+  'readable-stream': { name: 'readable-stream', entry: 'readable-stream/lib/stream.js' },
 };
 
 // Node built-ins a vendored package may require; they resolve to Rustron's at run time.
 const EXTERNAL = ['buffer', 'events', 'string_decoder', 'util', 'stream', 'process'];
+
+// Requires that reach a built-in another way, kept external: the npm packages' trailing-slash
+// form (`process/`, which in Node skips the same-named built-in) becomes the built-in, and
+// `abort-controller` stays as it is, since readable-stream only requires it when
+// `globalThis.AbortController` is missing, which it never is in Rustron.
+const builtinsPlugin = {
+  name: 'rustron-builtins',
+  setup(build) {
+    build.onResolve({ filter: /^(process\/|string_decoder\/|abort-controller)$/ }, (args) => ({
+      path: args.path.replace(/\/$/, ''),
+      external: true,
+    }));
+  },
+};
 
 function packageDir(name) {
   return dirname(require.resolve(`${name}/package.json`));
@@ -45,15 +63,16 @@ function bundledPackages(metafile) {
 }
 
 const listed = [];
-for (const [file, name] of Object.entries(PACKAGES)) {
-  const dir = packageDir(name);
+for (const [file, spec] of Object.entries(PACKAGES)) {
+  const { name, entry } = typeof spec === 'string' ? { name: spec, entry: `${spec}/` } : spec;
   const result = await build({
-    entryPoints: [require.resolve(`${name}/`)],
+    entryPoints: [require.resolve(entry)],
     bundle: true,
     format: 'cjs',
     platform: 'neutral',
     mainFields: ['main'],
     external: EXTERNAL,
+    plugins: [builtinsPlugin],
     legalComments: 'inline',
     metafile: true,
     write: false,
