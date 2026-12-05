@@ -10,7 +10,8 @@
 //
 // The pieces are exported too, for streams of other shapes (net.Socket, http's IncomingMessage):
 // readFromRid(stream, rid, closeAtEnd) is a _read, writeToRid(rid, chunk, encoding, callback) a
-// _write, and closeRid(stream, rid) closes the resource once per stream.
+// _write, and closeRid(stream, rid) closes the resource once per stream (until reopenRid(stream),
+// for a socket that connects again).
 //
 // Destroying either closes the resource with `ops.ioClose(rid)`. Both have `ref()` and `unref()`,
 // as Node's pipe sockets do: an unref'd readable does not keep the process alive while it waits
@@ -34,6 +35,10 @@ function closeRid(stream, rid) {
   } catch {
     // Already closed by the other side's wrapper.
   }
+}
+
+function reopenRid(stream) {
+  stream[kClosed] = false;
 }
 
 function initRid(stream, rid) {
@@ -119,4 +124,4 @@ function writableFromRid(rid, options = undefined) {
   return stream;
 }
 
-module.exports = { readableFromRid, writableFromRid, readFromRid, writeToRid, closeRid };
+module.exports = { readableFromRid, writableFromRid, readFromRid, writeToRid, closeRid, reopenRid };

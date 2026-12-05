@@ -11,7 +11,7 @@ const { ops } = internal;
 const EventEmitter = require('events');
 const { Duplex } = require('stream');
 const { codes, errnoException, exceptionWithHostPort } = require('internal/errors');
-const { readFromRid, writeToRid, closeRid } = require('internal/stream_rid');
+const { readFromRid, writeToRid, closeRid, reopenRid } = require('internal/stream_rid');
 const { callable, kRid, kListen, kStart, kRefHandle, kCloseHandle } = require('internal/net');
 
 const kInfo = Symbol('kInfo');
@@ -152,9 +152,20 @@ class Socket extends Duplex {
 
   connect(...args) {
     const [options, cb] = Array.isArray(args[0]) ? args[0] : normalizeArgs(args);
+    // A closed socket connects again, as in Node: back to a fresh, undestroyed state.
+    if (this.destroyed && !this.connecting) {
+      this[kRid] = undefined;
+      this[kInfo] = {};
+      this[kPendingWrite] = null;
+      this[kReadWaiting] = false;
+      reopenRid(this);
+      this._undestroy();
+    }
     if (this.connecting || this[kRid] !== undefined) {
       throw new Error('Socket is already connected or connecting');
     }
+    // Undo writeAfterFIN from the last connection.
+    if (Object.hasOwn(this, 'write')) delete this.write;
     let target;
     // As in Node: a path makes it a local socket, and must be a string.
     if (options.path) {
