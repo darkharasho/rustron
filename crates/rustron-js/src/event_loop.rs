@@ -401,6 +401,35 @@ mod tests {
     }
 
     #[test]
+    fn cleanups_in_one_batch_survive_gcs_that_drop_their_registries() {
+        // Three cleanups queued by one GC. Each drops the other registries and collects, so a
+        // cleanup still waiting must stay rooted though its registry is unreachable.
+        let recorded = run_loop(
+            "const make = (name) => new FinalizationRegistry((held) => { \
+               ops.record(held); \
+               for (const other of ['r1', 'r2', 'r3']) if (other !== name) globalThis[other] = null; \
+               for (let i = 0; i < 20000; i++) ({ i }); \
+               ops.gc(); \
+               for (let i = 0; i < 20000; i++) (function () { return i; }); \
+             }); \
+             for (const name of ['r1', 'r2', 'r3']) globalThis[name] = make(name); \
+             ops.sleepEcho(1).then(() => { \
+               (() => { r1.register({}, 'a'); r2.register({}, 'b'); r3.register({}, 'c'); })(); \
+               ops.gc(); \
+               ops.sleepEcho(20).then(() => ops.record('after')); });",
+        )
+        .unwrap();
+        // The first callback drops the other registries, so (as in Node) theirs never run; the
+        // order of the batch is unspecified.
+        assert_eq!(recorded.len(), 2, "{recorded:?}");
+        assert!(
+            [s("a"), s("b"), s("c")].contains(&recorded[0]),
+            "{recorded:?}"
+        );
+        assert_eq!(recorded[1], s("after"));
+    }
+
+    #[test]
     fn queued_cleanups_do_not_keep_the_loop_alive() {
         // run_loop's own GC queues the cleanup; nothing else keeps the loop alive.
         let recorded = run_loop(

@@ -454,8 +454,11 @@ impl Engine {
     /// Runs the FinalizationRegistry cleanups queued so far, each as a task of its own followed by
     /// a checkpoint. An exception one throws is an uncaught exception, as in Node.
     pub(crate) fn run_cleanups(&mut self) -> Result<(), JsError> {
-        let cleanups = std::mem::take(&mut *self.ops.roots.cleanups.borrow_mut());
-        for cleanup in cleanups {
+        // Only those queued before this phase. Each stays in the traced `cleanups` until it is
+        // moved into a stack root just before its call: a cleanup can run a GC, and a function
+        // still waiting may belong to a registry that is no longer reachable.
+        let queued = self.ops.roots.cleanups.borrow().len();
+        for _ in 0..queued {
             let global = self.global();
             let ctx = &*self.ops;
             let mut realm = AutoRealm::new(self.runtime.cx(), global);
@@ -463,8 +466,16 @@ impl Engine {
             unsafe {
                 let raw = cx.raw_cx();
                 rooted!(in(raw) let this = global.as_ptr());
-                rooted!(in(raw) let fun = ObjectValue(cleanup.get()));
-                drop(cleanup);
+                rooted!(in(raw) let mut fun = UndefinedValue());
+                {
+                    let mut cleanups = ctx.roots.cleanups.borrow_mut();
+                    if cleanups.is_empty() {
+                        break;
+                    }
+                    // No GC can run between taking it out and rooting it.
+                    let cleanup = cleanups.remove(0);
+                    fun.set(ObjectValue(cleanup.get()));
+                }
                 rooted!(in(raw) let mut result = UndefinedValue());
                 if !JS_CallFunctionValue(
                     raw,
