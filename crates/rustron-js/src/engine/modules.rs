@@ -39,6 +39,7 @@ use mozjs::rooted;
 use mozjs::rust::{get_object_class, transform_u16_to_source_text, CompileOptionsWrapper};
 
 use super::convert::{from_op_value, to_op_value, ConvertError};
+use super::uncaught::stopping;
 use super::{guarded, report, NativeFn, OpContext};
 use crate::ops::OpValue;
 
@@ -187,7 +188,8 @@ unsafe fn load_graph(raw: *mut RawJSContext, module: HandleObject) -> bool {
         outcome_val.handle().into(),
         Some(graph_loaded),
         Some(graph_failed),
-    ) {
+    ) || stopping(raw)
+    {
         return false;
     }
     let mut failed = false;
@@ -274,7 +276,11 @@ unsafe extern "C" fn module_evaluate(raw: *mut RawJSContext, argc: u32, vp: *mut
         };
         rooted!(in(raw) let module = module);
         rooted!(in(raw) let mut promise = UndefinedValue());
-        if !ModuleEvaluate(raw, module.handle().into(), promise.handle_mut().into()) {
+        // SpiderMonkey turns `terminate` in module code into a rejected evaluation promise;
+        // `stopping` keeps it a stop.
+        if !ModuleEvaluate(raw, module.handle().into(), promise.handle_mut().into())
+            || stopping(raw)
+        {
             return false;
         }
         args.rval().set(promise.get());

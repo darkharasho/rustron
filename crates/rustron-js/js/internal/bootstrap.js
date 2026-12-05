@@ -6,12 +6,15 @@
 // It returns the hooks the runtime calls:
 //   runMain({ kind, filename, source, cwd, windows })
 //                                            - runs the main script (`kind` 'file') or `-e` code
-//                                              (`kind` 'eval') and returns the exit code;
-//                                              `windows` says whether paths are Windows paths;
+//                                              (`kind` 'eval'); `windows` says whether paths are
+//                                              Windows paths;
 //   runTimer(id), runImmediate(id)           - called by the event loop (internal/timers.js);
+//   processTicksAndRejections()              - the checkpoint after each of those;
+//   emitBeforeExit(), emitExit()             - when the loop is empty; emitExit returns the exit
+//                                              code (internal/process.js);
+//   onUncaughtException(error)               - an exception a hook threw (internal/process.js);
 //   importModule(specifier, referrer),
 //   importMeta(module, meta)                 - the module hooks (internal/loader.js).
-// Uncaught exceptions propagate to the engine, which prints them and exits 1.
 (function bootstrap(ops, sources) {
   'use strict';
 
@@ -47,36 +50,77 @@
 
   internal.errors = internalRequire('internal/errors');
 
-  Object.defineProperty(globalThis, 'console', {
-    value: internalRequire('internal/console'),
-    writable: true,
-    configurable: true,
-    enumerable: false,
-  });
+  // The globals, with Node's property attributes.
+  function defineValue(name, value, enumerable) {
+    Object.defineProperty(globalThis, name, { value, writable: true, enumerable, configurable: true });
+  }
+  // An accessor whose setter replaces it with a plain value, as Node's `process` and `Buffer`.
+  function defineAccessor(name, get, enumerable) {
+    Object.defineProperty(globalThis, name, {
+      get,
+      set(value) {
+        Object.defineProperty(globalThis, name, { value, writable: true, enumerable, configurable: true });
+      },
+      enumerable,
+      configurable: true,
+    });
+  }
+
+  defineValue('console', internalRequire('internal/console').console, false);
 
   // Writable, enumerable and configurable, as in Node, so fake-timer libraries can replace them.
   const timers = internalRequire('internal/timers');
-  for (const [name, value] of Object.entries(timers.globals)) {
-    Object.defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true });
-  }
+  for (const [name, value] of Object.entries(timers.globals)) defineValue(name, value, true);
+
+  const proc = internalRequire('internal/process');
+  defineAccessor('process', () => proc.process, false);
 
   const loader = internalRequire('internal/loader');
+  // Loaded on first use: built-ins need the loader initialised by runMain.
+  defineAccessor('Buffer', () => loader.requireBuiltin('buffer').Buffer, false);
+
+  const web = {
+    text: internalRequire('internal/web/text'),
+    url: internalRequire('internal/web/url'),
+    events: internalRequire('internal/web/event_target'),
+    abort: internalRequire('internal/web/abort'),
+    base64: internalRequire('internal/web/base64'),
+  };
+  defineValue('TextEncoder', web.text.TextEncoder, false);
+  defineValue('TextDecoder', web.text.TextDecoder, false);
+  defineValue('URL', web.url.URL, false);
+  defineValue('URLSearchParams', web.url.URLSearchParams, false);
+  defineValue('Event', web.events.Event, false);
+  defineValue('EventTarget', web.events.EventTarget, false);
+  defineValue('AbortController', web.abort.AbortController, false);
+  defineValue('AbortSignal', web.abort.AbortSignal, false);
+  defineValue('DOMException', internalRequire('internal/web/dom_exception').DOMException, false);
+  defineValue('atob', web.base64.atob, true);
+  defineValue('btoa', web.base64.btoa, true);
+  defineValue('structuredClone', internalRequire('internal/web/structured_clone').structuredClone, true);
+  const { performance } = internalRequire('internal/web/performance');
+  defineAccessor('performance', () => performance, true);
+  const { crypto } = internalRequire('internal/web/crypto');
+  Object.defineProperty(globalThis, 'crypto', { get: () => crypto, enumerable: true, configurable: true });
 
   function runMain({ kind, filename, source, cwd, windows }) {
     loader.init({ sources, internalRequire, cwd, windows });
     if (kind === 'eval') {
       loader.runEval(source);
     } else {
+      proc.setMainFilename(filename);
       loader.runMain(filename);
     }
-    timers.runNextTicks();
-    return 0;
   }
 
   return {
     runMain,
     runTimer: timers.runTimer,
     runImmediate: timers.runImmediate,
+    processTicksAndRejections: proc.processTicksAndRejections,
+    emitBeforeExit: proc.emitBeforeExit,
+    emitExit: () => proc.emitExit(loader.unsettledMain()),
+    onUncaughtException: (error) => proc.triggerUncaughtException(error, false),
     importModule: loader.importModule,
     importMeta: loader.importMeta,
   };

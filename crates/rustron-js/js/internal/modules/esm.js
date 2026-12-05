@@ -229,10 +229,22 @@ function requireESM(path, parent) {
   return result;
 }
 
-// Runs the main script as an ES module. Its evaluation promise is left alone: a rejection is an
-// unhandled rejection, which is fatal.
+// The main ES module's record and evaluation promise, once it runs.
+let mainRecord = null;
+let mainEvaluation = null;
+
+// Runs the main script as an ES module. Its evaluation promise is otherwise left alone: a
+// rejection is an unhandled rejection, which is fatal.
 function runMain(path) {
-  ops.moduleEvaluate(linkESM(path, false));
+  mainRecord = linkESM(path, false);
+  mainEvaluation = ops.moduleEvaluate(mainRecord);
+}
+
+// The main module's URL if its evaluation is still pending (a top-level await that never
+// settled), else null.
+function unsettledMain() {
+  if (mainEvaluation === null || ops.promiseState(mainEvaluation) !== 'pending') return null;
+  return recordInfo.get(mainRecord).url;
 }
 
 Object.assign(module.exports, {
@@ -240,4 +252,5 @@ Object.assign(module.exports, {
   importMeta,
   requireESM,
   runMain,
+  unsettledMain,
 });

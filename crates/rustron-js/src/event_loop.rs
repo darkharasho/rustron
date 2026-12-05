@@ -23,7 +23,7 @@ use anyhow::Context as _;
 use tokio::sync::Notify;
 use tokio::task::LocalSet;
 
-use crate::engine::{Engine, JsException};
+use crate::engine::{Engine, JsError};
 use crate::ops::{LocalBoxFuture, OpError, OpValue};
 
 /// The id of the promise an async op settles.
@@ -115,9 +115,14 @@ impl EventLoop {
     }
 }
 
-/// Runs the loop until nothing keeps it alive. An uncaught exception or unhandled rejection ends
-/// it with `Err`.
-pub(crate) fn run(engine: &mut Engine) -> Result<(), JsException> {
+/// Whether anything keeps the loop alive: a ref'd handle or a pending async op.
+pub(crate) fn alive(engine: &Engine) -> bool {
+    engine.state().borrow().handles.any_refed() || engine.event_loop().pending.get() > 0
+}
+
+/// Runs the loop until nothing keeps it alive. `process.exit()` or a fatal error (an uncaught
+/// exception or unhandled rejection that no listener handles) ends it with `Err`.
+pub(crate) fn run(engine: &mut Engine) -> Result<(), JsError> {
     let state = engine.state();
     let event_loop = engine.event_loop();
     let alive = || state.borrow().handles.any_refed() || event_loop.pending.get() > 0;
@@ -232,7 +237,7 @@ mod tests {
     }
 
     /// Runs `main`, the body of `(ops) => { ... }`, and the loop; returns the recorded values.
-    fn run_loop(main: &str) -> Result<Vec<OpValue>, JsException> {
+    fn run_loop(main: &str) -> Result<Vec<OpValue>, JsError> {
         let mut registry = OpRegistry::default();
         registry.async_op("sleepEcho", sleep_echo);
         registry.async_op("failLater", fail_later);
@@ -320,16 +325,21 @@ mod tests {
     #[test]
     fn a_rejection_tracked_across_gc_is_still_reported() {
         let err = run_loop("Promise.reject(new Error('kept'));").unwrap_err();
-        assert!(err.0.starts_with("Error: kept\n    at "), "{}", err.0);
+        assert!(
+            err.message().starts_with("Error: kept\n    at "),
+            "{}",
+            err.message()
+        );
     }
 
     #[test]
     fn an_unhandled_op_rejection_is_fatal() {
         let err = run_loop("ops.failLater(); ops.sleepEcho(5000);").unwrap_err();
         assert!(
-            err.0.starts_with("UnhandledPromiseRejection: ") && err.0.contains("#<Object>"),
+            err.message().starts_with("UnhandledPromiseRejection: ")
+                && err.message().contains("#<Object>"),
             "{}",
-            err.0
+            err.message()
         );
     }
 }

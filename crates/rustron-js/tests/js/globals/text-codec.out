@@ -1,0 +1,19 @@
+"�a"
+true ERR_ENCODING_INVALID_ENCODED_DATA
+239,191,189
+239,191,189
+utf-8 false false
+hi
+2
+ true
+hé
+bc
+"€"
+utf-16le h€
+RangeError ERR_ENCODING_NOT_SUPPORTED
+{"read":2,"written":4} 97,226,130,172
+utf-8 0
+aGVsbG8= hello hello
+InvalidCharacterError true
+InvalidCharacterError
+"" ""

@@ -57,13 +57,26 @@ function describeReceived(value) {
   return ` Received type ${typeof value} (${shown})`;
 }
 
-// Node's ERR_INVALID_ARG_TYPE for one expected type: `The "name" argument must be of type <type>.`
-function invalidArgType(name, type, value) {
-  const err = new TypeError(
-    `The "${name}" argument must be of type ${type}.${describeReceived(value)}`,
-  );
-  err.code = 'ERR_INVALID_ARG_TYPE';
+function coded(Ctor, code, message) {
+  const err = new Ctor(message);
+  err.code = code;
   return err;
 }
 
-module.exports = { fromOpError, formatStack, invalidArgType };
+// Node's ERR_INVALID_ARG_TYPE for one expected type: `The "name" argument must be of type <type>.`
+function invalidArgType(name, type, value) {
+  return coded(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" argument must be of type ${type}.${describeReceived(value)}`);
+}
+
+// ERR_INVALID_ARG_TYPE for a class: `The "name" argument must be an instance of <Class>.`
+function invalidArgInstance(name, className, value) {
+  return coded(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" argument must be an instance of ${className}.${describeReceived(value)}`);
+}
+
+// Node's ERR_OUT_OF_RANGE: `The value of "name" is out of range. It must be <range>. Received <value>`
+function outOfRange(name, range, value) {
+  const received = typeof value === 'string' ? `'${value}'` : typeof value === 'bigint' ? `${value}n` : String(value);
+  return coded(RangeError, 'ERR_OUT_OF_RANGE', `The value of "${name}" is out of range. It must be ${range}. Received ${received}`);
+}
+
+module.exports = { fromOpError, formatStack, coded, invalidArgType, invalidArgInstance, outOfRange };

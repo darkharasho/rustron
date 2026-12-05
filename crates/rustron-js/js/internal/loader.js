@@ -13,11 +13,14 @@
 //   Module                                - the CommonJS module class (`require('module')`)
 //   init(options)                         - { sources, internalRequire, cwd, windows }
 //   runMain(filename), runEval(source)    - the entry points
+//   unsettledMain()                       - the main ES module's URL if its evaluation has not
+//                                           finished (top-level await), else null
 //   importModule, importMeta              - the engine's module hooks (src/engine/modules.rs)
 //
 // A built-in is CommonJS, `(exports, require, module, internal)` with `internal` being
-// `{ ops, errors, primordials }`, and is listed in BUILTINS. Its `require` reaches other built-ins
-// and `internal/*` modules.
+// `{ ops, errors, primordials }`, and is listed in BUILTINS. Its `require` reaches other built-ins,
+// `internal/*` modules and the vendored packages `vendor/*` (js/vendor/, made by js-vendor/),
+// which get the same `require`.
 
 const { ops, primordials } = internal;
 const { ObjectKeys, ObjectPrototypeHasOwnProperty } = primordials;
@@ -33,6 +36,7 @@ Object.assign(module.exports, {
   builtinModules,
   runMain,
   runEval,
+  unsettledMain: () => esm.unsettledMain(),
   importModule: (specifier, referrer, dynamic) => esm.importModule(specifier, referrer, dynamic),
   importMeta: (record, meta) => esm.importMeta(record, meta),
 });
@@ -47,7 +51,9 @@ const { codedError } = resolution;
 
 // name -> file under js/. Every name is found with or without `node:`, except PREFIX_ONLY ones.
 const BUILTINS = {
+  buffer: 'node/buffer.js',
   module: 'node/module.js',
+  string_decoder: 'node/string_decoder.js',
 };
 // Built-ins that need the `node:` prefix, as in Node.
 const PREFIX_ONLY = new Set(['sea', 'sqlite', 'test', 'test/reporters']);
@@ -79,24 +85,29 @@ function registerBuiltin(name, file) {
 
 function builtinRequire(id) {
   if (id.startsWith('internal/')) return internalRequire(id);
+  if (id.startsWith('vendor/')) return loadBuiltinFile(id, `${id}.js`);
   const name = builtinName(id);
   if (name === null) throw codedError(Error, 'ERR_UNKNOWN_BUILTIN_MODULE', `No such built-in module: ${id}`);
   return requireBuiltin(name);
 }
 
 function requireBuiltin(name) {
-  const cached = builtinCache.get(name);
+  return loadBuiltinFile(name, BUILTINS[name]);
+}
+
+// Runs (once) the built-in or vendored module in `file` (under js/), cached by `id`.
+function loadBuiltinFile(id, file) {
+  const cached = builtinCache.get(id);
   if (cached) return cached.exports;
-  const file = BUILTINS[name];
   const source = file === undefined ? undefined : sources[file];
-  if (typeof source !== 'string') throw codedError(Error, 'ERR_UNKNOWN_BUILTIN_MODULE', `No such built-in module: ${name}`);
-  const module = { id: name, exports: {}, loaded: false };
-  builtinCache.set(name, module);
+  if (typeof source !== 'string') throw codedError(Error, 'ERR_UNKNOWN_BUILTIN_MODULE', `No such built-in module: ${id}`);
+  const module = { id, exports: {}, loaded: false };
+  builtinCache.set(id, module);
   try {
-    const fn = ops.compileFunction(source, `node:${name}`, ['exports', 'require', 'module', 'internal']);
+    const fn = ops.compileFunction(source, `node:${id}`, ['exports', 'require', 'module', 'internal']);
     fn.call(module.exports, module.exports, builtinRequire, module, internal);
   } catch (err) {
-    builtinCache.delete(name);
+    builtinCache.delete(id);
     throw err;
   }
   module.loaded = true;

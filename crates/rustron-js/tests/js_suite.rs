@@ -42,6 +42,7 @@ js_areas! {
     basic,
     loop_ => "loop",
     modules,
+    globals,
 }
 
 #[derive(Debug, Default)]

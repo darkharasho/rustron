@@ -28,7 +28,7 @@ fn count(state: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
 }
 
 /// Runs `bootstrap`, a `(ops, sources) => (arg) => result` expression, as the `main` hook.
-fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsException> {
+fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsError> {
     let mut registry = OpRegistry::default();
     registry.sync("echo", echo);
     registry.sync("emptyBytes", empty_bytes);
@@ -213,7 +213,7 @@ fn compile_function_keeps_a_pending_exception() {
 fn uncaught_exceptions_are_formatted_like_node() {
     let err = run("(ops) => function runMain() { function inner() { throw new RangeError('boom'); } inner(); }", OpValue::Undefined)
         .unwrap_err();
-    let mut lines = err.0.lines();
+    let mut lines = err.message().lines();
     assert_eq!(lines.next(), Some("RangeError: boom"));
     assert!(
         lines
@@ -221,7 +221,7 @@ fn uncaught_exceptions_are_formatted_like_node() {
             .unwrap()
             .starts_with("    at inner (test-bootstrap:1:"),
         "{}",
-        err.0
+        err.message()
     );
     assert!(
         lines
@@ -229,30 +229,34 @@ fn uncaught_exceptions_are_formatted_like_node() {
             .unwrap()
             .starts_with("    at runMain (test-bootstrap:1:"),
         "{}",
-        err.0
+        err.message()
     );
 }
 
 #[test]
 fn thrown_primitives_are_printed() {
     let err = run("(ops) => () => { throw 42; }", OpValue::Undefined).unwrap_err();
-    assert_eq!(err.0, "42");
+    assert_eq!(err.message(), "42");
 }
 
 #[test]
 fn syntax_errors_name_the_file_and_line() {
     let err = run("(ops) => () => {", OpValue::Undefined).unwrap_err();
     assert!(
-        err.0.starts_with("test-bootstrap:1\nSyntaxError: "),
+        err.message().starts_with("test-bootstrap:1\nSyntaxError: "),
         "{}",
-        err.0
+        err.message()
     );
     let err = run(
         "(ops) => () => ops.compileFunction('\\n\\nlet x = ;', 'bad.js', [])",
         OpValue::Undefined,
     )
     .unwrap_err();
-    assert!(err.0.starts_with("bad.js:3\nSyntaxError: "), "{}", err.0);
+    assert!(
+        err.message().starts_with("bad.js:3\nSyntaxError: "),
+        "{}",
+        err.message()
+    );
 }
 
 #[test]
@@ -333,5 +337,94 @@ fn modules_load_link_and_evaluate() {
     assert_eq!(
         result,
         OpValue::Array(vec![s("C"), s("a"), s("test-bootstrap"), s("bad")])
+    );
+}
+
+#[test]
+fn binary_views_and_buffers_convert_to_their_bytes() {
+    let result = run(
+        "(ops) => () => { const ab = new Uint8Array([1, 2, 3, 4]).buffer; \
+         return ops.echo(ab, new DataView(ab, 1, 2), new Uint16Array([0x0201]), new Uint8Array(ab, 3), new Float32Array(0)); }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        OpValue::Array(vec![
+            OpValue::Bytes(vec![1, 2, 3, 4]),
+            OpValue::Bytes(vec![2, 3]),
+            OpValue::Bytes(vec![1, 2]),
+            OpValue::Bytes(vec![4]),
+            OpValue::Bytes(vec![]),
+        ])
+    );
+}
+
+#[test]
+fn detached_buffers_throw() {
+    let result = run(
+        "(ops) => () => { const view = new Uint8Array([1]); const buffer = view.buffer; buffer.transfer(); \
+         return [view, buffer].map((v) => { try { ops.echo(v); return 'no throw'; } catch (e) { return e.message; } }); }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        OpValue::Array(vec![
+            s("ops.echo: argument 0: cannot pass a detached ArrayBuffer"),
+            s("ops.echo: argument 0: cannot pass a detached ArrayBuffer"),
+        ])
+    );
+}
+
+#[test]
+fn terminate_stops_js_with_its_exit_code() {
+    let err = run(
+        "(ops) => () => { try { ops.terminate(3); } catch { return 'caught'; } finally { return 'finally'; } }",
+        OpValue::Undefined,
+    )
+    .unwrap_err();
+    assert!(matches!(err, JsError::Exit(3)), "{err:?}");
+}
+
+#[test]
+fn terminate_in_a_promise_job_stops_the_checkpoint() {
+    let mut engine = Engine::new(
+        OpRegistry::default(),
+        OpState::new(RuntimeOptions {
+            argv: vec![],
+            exec_path: "x".into(),
+            cwd: ".".into(),
+        }),
+    )
+    .unwrap();
+    engine
+        .bootstrap(
+            "(ops) => ({ main() { Promise.resolve().then(() => ops.terminate(4)); globalThis.after = Promise.resolve().then(() => 'ran'); } })",
+            "test-bootstrap",
+            &[],
+        )
+        .unwrap();
+    engine.call_hook("main", OpValue::Undefined).unwrap();
+    assert!(matches!(engine.checkpoint(), Err(JsError::Exit(4))));
+}
+
+#[test]
+fn structured_clone_copies_and_reports_data_clone_errors() {
+    let result = run(
+        "(ops) => () => { const m = new Map([[1, { a: [2] }]]); const c = ops.structuredClone(m); \
+         let error; try { ops.structuredClone({ f() {} }); } catch (e) { error = e; } \
+         return [c instanceof Map, c !== m, c.get(1).a[0], typeof error.dataCloneError]; }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        OpValue::Array(vec![
+            OpValue::Bool(true),
+            OpValue::Bool(true),
+            OpValue::Number(2.0),
+            s("string"),
+        ])
     );
 }

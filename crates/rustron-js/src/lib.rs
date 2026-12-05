@@ -49,8 +49,16 @@ impl Runtime {
     }
 
     /// Runs the main script, then the event loop until nothing keeps it alive, and returns the
-    /// process exit code. An uncaught exception or unhandled rejection is printed to stderr and
-    /// gives exit code 1, as in Node.
+    /// process exit code, as Node does:
+    /// - when the loop is empty, `process` emits `'beforeExit'`, and the loop goes on if its
+    ///   listeners scheduled more work; then it emits `'exit'`, and the code is `process.exitCode`
+    ///   (13 if the main ES module's top-level `await` never settled);
+    /// - `process.exit(code)` emits `'exit'` and stops JS at once;
+    /// - an uncaught exception or unhandled rejection that no listener handles is printed to
+    ///   stderr, emits `'exit'`, and gives exit code 1.
+    ///
+    /// The caller exits the process after this returns (never during), so the engine shuts down
+    /// first.
     pub fn run_main(&mut self, entry: MainEntry) -> anyhow::Result<i32> {
         let cwd = OpValue::String(self.cwd.to_string_lossy().into_owned());
         let windows = OpValue::Bool(cfg!(windows));
@@ -73,19 +81,27 @@ impl Runtime {
             ]),
         };
         let engine = &mut self.engine;
-        let run = || -> Result<OpValue, engine::JsException> {
+        let run = || -> Result<OpValue, engine::JsError> {
             engine.bootstrap(source_of(BOOTSTRAP), "node:internal/bootstrap", JS_SOURCES)?;
-            let code = engine.call_hook("runMain", entry)?;
+            engine.call_hook("runMain", entry)?;
             engine.checkpoint()?;
-            event_loop::run(engine)?;
-            Ok(code)
+            loop {
+                event_loop::run(engine)?;
+                engine.call_hook("emitBeforeExit", OpValue::Undefined)?;
+                engine.checkpoint()?;
+                if !event_loop::alive(engine) {
+                    break;
+                }
+            }
+            engine.call_hook("emitExit", OpValue::Undefined)
         };
         match run() {
             Ok(OpValue::Number(code)) => Ok(code as i32),
-            Ok(other) => bail!("runMain returned {other:?}, not an exit code"),
-            Err(exception) => {
-                eprintln!("{}", exception.0);
-                Ok(1)
+            Ok(other) => bail!("emitExit returned {other:?}, not an exit code"),
+            Err(engine::JsError::Exit(code)) => Ok(code),
+            Err(engine::JsError::Uncaught { message, code }) => {
+                eprintln!("{message}");
+                Ok(code)
             }
         }
     }

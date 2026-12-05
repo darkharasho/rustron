@@ -5,10 +5,12 @@ use std::ptr::{self, NonNull};
 use mozjs::context::JSContext;
 use mozjs::conversions::jsstr_to_string;
 use mozjs::jsapi::{
-    BigIntFromInt64, BigIntIsInt64, GetArrayLength, GetPropertyKeys, HandleValue, IsArrayObject,
-    JSObject, JS_DefineElement, JS_DefinePropertyById2, JS_GetElement, JS_GetPropertyById,
-    JS_NewPlainObject, JS_NewUCStringCopyN, JS_ObjectIsFunction, JS_StringToId, MutableHandleValue,
-    NewArrayObject1, JSITER_OWNONLY, JSPROP_ENUMERATE,
+    BigIntFromInt64, BigIntIsInt64, GetArrayBufferLengthAndData, GetArrayBufferViewLengthAndData,
+    GetArrayLength, GetPropertyKeys, HandleValue, IsArrayBufferObject, IsArrayObject,
+    IsDetachedArrayBufferObject, IsSharedArrayBufferObject, JSObject, JS_DefineElement,
+    JS_DefinePropertyById2, JS_GetArrayBufferViewBuffer, JS_GetElement, JS_GetPropertyById,
+    JS_IsArrayBufferViewObject, JS_NewPlainObject, JS_NewUCStringCopyN, JS_ObjectIsFunction,
+    JS_StringToId, MutableHandleValue, NewArrayObject1, JSITER_OWNONLY, JSPROP_ENUMERATE,
 };
 use mozjs::jsid::IntId;
 use mozjs::jsval::{
@@ -91,11 +93,8 @@ unsafe fn to_op_value_at(
         return Err(ConvertError::Unsupported("cannot pass a function".into()));
     }
 
-    {
-        mozjs::typedarray!(in(raw) let bytes: Uint8Array = obj.get());
-        if let Ok(bytes) = bytes {
-            return Ok(OpValue::Bytes(bytes.to_vec().unwrap_or_default()));
-        }
+    if let Some(bytes) = binary_data(raw, obj.handle().into())? {
+        return Ok(OpValue::Bytes(bytes));
     }
 
     let mut is_array = false;
@@ -143,6 +142,45 @@ unsafe fn to_op_value_at(
         fields.push((name, to_op_value_at(cx, item.handle().into(), depth + 1)?));
     }
     Ok(OpValue::Object(fields))
+}
+
+/// The bytes of an `ArrayBuffer` or of any `ArrayBufferView` (every typed array, `DataView`,
+/// `Buffer`): the bytes it views, copied. `None` for any other object. A detached buffer (or a
+/// view of one) and a `SharedArrayBuffer` are errors.
+unsafe fn binary_data(
+    raw: *mut mozjs::jsapi::JSContext,
+    obj: mozjs::jsapi::HandleObject,
+) -> Result<Option<Vec<u8>>, ConvertError> {
+    let detached = || ConvertError::Unsupported("cannot pass a detached ArrayBuffer".into());
+    let mut len = 0usize;
+    let mut shared = false;
+    let mut data = ptr::null_mut::<u8>();
+    if JS_IsArrayBufferViewObject(*obj.ptr) {
+        let buffer = JS_GetArrayBufferViewBuffer(raw, obj, &mut shared);
+        if buffer.is_null() {
+            return Err(ConvertError::Pending);
+        }
+        if !shared && IsDetachedArrayBufferObject(buffer) {
+            return Err(detached());
+        }
+        GetArrayBufferViewLengthAndData(*obj.ptr, &mut len, &mut shared, &mut data);
+    } else if IsArrayBufferObject(*obj.ptr) {
+        if IsDetachedArrayBufferObject(*obj.ptr) {
+            return Err(detached());
+        }
+        GetArrayBufferLengthAndData(*obj.ptr, &mut len, &mut shared, &mut data);
+    } else if IsSharedArrayBufferObject(*obj.ptr) {
+        return Err(ConvertError::Unsupported(
+            "cannot pass a SharedArrayBuffer".into(),
+        ));
+    } else {
+        return Ok(None);
+    }
+    if len == 0 || data.is_null() {
+        return Ok(Some(Vec::new()));
+    }
+    // No GC can run while the bytes are copied.
+    Ok(Some(std::slice::from_raw_parts(data, len).to_vec()))
 }
 
 /// Converts an op's value to JS. Returns `false` with an exception pending on failure.

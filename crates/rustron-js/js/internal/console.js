@@ -2,6 +2,8 @@
 
 // A minimal console: a small `inspect` that matches Node's output for primitives, arrays, plain
 // objects and errors. Task 5 replaces `inspect` with `util.inspect`.
+//
+// Exports `{ console, inspect }`; the bootstrap makes `console` the global.
 
 const { ops } = internal;
 const { formatStack } = require('internal/errors');
@@ -79,8 +81,8 @@ function formatValue(ctx, value, recurseTimes) {
     if (source.startsWith('class')) return `[class ${value.name || '(anonymous)'}]`;
     return value.name ? `[Function: ${value.name}]` : '[Function (anonymous)]';
   }
-  if (value instanceof Error) return formatStack(value);
   if (ctx.seen.includes(value)) return '[Circular *1]';
+  if (value instanceof Error) return formatError(ctx, value, recurseTimes);
 
   const isArray = Array.isArray(value);
   const name = constructorName(value);
@@ -110,6 +112,20 @@ function formatValue(ctx, value, recurseTimes) {
   return reduce(ctx, output, braces, recurseTimes);
 }
 
+// The stack, then the error's own enumerable properties (`code`, ...) as Node shows them.
+function formatError(ctx, err, recurseTimes) {
+  const stack = formatStack(err);
+  const keys = Object.keys(err).filter((key) => key !== 'stack' && key !== 'message');
+  if (keys.length === 0 || recurseTimes > DEPTH) return stack;
+  ctx.seen.push(err);
+  ctx.indentationLvl += 2;
+  const output = keys.map((key) => `${formatKey(key)}: ${formatValue(ctx, err[key], recurseTimes + 1)}`);
+  ctx.indentationLvl -= 2;
+  ctx.seen.pop();
+  const indentation = `\n${' '.repeat(ctx.indentationLvl)}`;
+  return `${stack} {${indentation}  ${output.join(`,${indentation}  `)}${indentation}}`;
+}
+
 function inspect(value) {
   return formatValue({ seen: [], indentationLvl: 0, currentDepth: 0 }, value, 0);
 }
@@ -125,9 +141,12 @@ function writer(fd) {
 }
 
 module.exports = {
-  log: writer(1),
-  info: writer(1),
-  debug: writer(1),
-  error: writer(2),
-  warn: writer(2),
+  console: {
+    log: writer(1),
+    info: writer(1),
+    debug: writer(1),
+    error: writer(2),
+    warn: writer(2),
+  },
+  inspect,
 };

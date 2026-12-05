@@ -14,8 +14,18 @@ const TIMEOUT_MAX = 2 ** 31 - 1;
 const timeouts = new Map();
 const immediates = new Map();
 
-// Called after each macrotask callback. process.nextTick (Task 4) runs its queue here.
-function runNextTicks() {}
+// internal/process.js, loaded on first use: it loads after this module.
+let processInternals;
+function processInternal() {
+  if (processInternals === undefined) processInternals = require('internal/process');
+  return processInternals;
+}
+
+// Called after each macrotask callback: process.nextTick callbacks and promise jobs, in Node's
+// order.
+function runNextTicks() {
+  processInternal().processTicksAndRejections();
+}
 
 function validateCallback(callback) {
   if (typeof callback !== 'function') throw invalidArgType('callback', 'function', callback);
@@ -208,11 +218,16 @@ function clearImmediate(immediate) {
 const resolved = Promise.resolve();
 const then = Promise.prototype.then;
 
-// A callback that throws rejects a promise nobody handles, which is fatal like an uncaught
-// exception.
+// A callback that throws is an uncaught exception, as in Node.
 function queueMicrotask(callback) {
   validateCallback(callback);
-  then.call(resolved, () => callback());
+  then.call(resolved, () => {
+    try {
+      callback();
+    } catch (err) {
+      processInternal().triggerUncaughtException(err, false);
+    }
+  });
 }
 
 // Event loop hooks.

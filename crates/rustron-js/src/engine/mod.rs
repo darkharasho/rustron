@@ -1,15 +1,25 @@
 //! The SpiderMonkey layer: the only module with `unsafe` mozjs code.
 //!
 //! One JS runtime with one global (standard classes, one realm), the op functions JS calls, the
-//! `compileFunction` primitive, ES modules ([`modules`]), the microtask queue and promise bookkeeping ([`jobs`]), and
-//! uncaught-exception formatting.
+//! `compileFunction` primitive, ES modules ([`modules`]), the microtask queue and promise bookkeeping ([`jobs`]),
+//! the process primitives ([`host`]), `structuredClone` ([`clone`]), and uncaught-exception
+//! handling ([`uncaught`]).
 //!
 //! The bootstrap script returns an object of hooks (`runMain`, `runTimer`, ...) that the runtime
 //! and the event loop call with [`Engine::call_hook`].
+//!
+//! When a call into JS fails, the engine first checks whether JS asked to stop (`terminate`, an
+//! uncatchable error carrying an exit code). Otherwise it hands the exception to the bootstrap hook
+//! `onUncaughtException`, which runs Node's `'uncaughtException'` handling and either returns
+//! (handled) or terminates. Only before the bootstrap has returned its hooks does Rust print an
+//! exception itself.
 
+mod clone;
 mod convert;
+mod host;
 mod jobs;
 mod modules;
+mod uncaught;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,10 +36,9 @@ use mozjs::jsapi::{
     CallArgs, CompileFunction, ExceptionStackBehavior, GetFunctionNativeReserved, Heap,
     InitRealmStandardClasses, JSObject, JSTracer, JS_AddExtraGCRootsTracer, JS_CallFunctionValue,
     JS_ClearPendingException, JS_DefineProperty, JS_GetContextPrivate, JS_GetFunctionObject,
-    JS_GetPendingException, JS_GetProperty, JS_NewGlobalObject, JS_NewPlainObject,
-    JS_RemoveExtraGCRootsTracer, JS_ReportErrorUTF8, JS_SetContextPrivate, JS_SetPendingException,
-    NewFunctionWithReserved, OnNewGlobalHookOption, SetFunctionNativeReserved, SupportUnscopables,
-    Value, JSPROP_ENUMERATE,
+    JS_GetProperty, JS_NewGlobalObject, JS_NewPlainObject, JS_RemoveExtraGCRootsTracer,
+    JS_ReportErrorUTF8, JS_SetContextPrivate, JS_SetPendingException, NewFunctionWithReserved,
+    OnNewGlobalHookOption, SetFunctionNativeReserved, SupportUnscopables, Value, JSPROP_ENUMERATE,
 };
 use mozjs::jsval::{Int32Value, ObjectValue, UndefinedValue};
 use mozjs::realm::AutoRealm;
@@ -43,10 +52,31 @@ use mozjs::rust::{
 use crate::event_loop::{EventLoop, PromiseId};
 use crate::ops::{OpError, OpRegistry, OpState, OpValue};
 use convert::{from_op_value, to_op_value, ConvertError};
+use uncaught::{after_failure, stopping, take_exception};
 
-/// An exception that escaped to Rust, formatted like Node's `Error: message\n    at ...`.
+/// Why JS stopped running.
 #[derive(Debug)]
-pub(crate) struct JsException(pub String);
+pub(crate) enum JsError {
+    /// `process.exit()`, or a fatal error JS has already reported: exit with this code.
+    Exit(i32),
+    /// An exception no JS handler could report (the bootstrap had not returned its hooks, or the
+    /// handler itself failed), formatted by Rust like Node's `Error: message\n    at ...`.
+    Uncaught { message: String, code: i32 },
+}
+
+impl JsError {
+    fn uncaught(message: String) -> JsError {
+        JsError::Uncaught { message, code: 1 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            JsError::Uncaught { message, .. } => message,
+            JsError::Exit(_) => "",
+        }
+    }
+}
 
 /// What op natives reach through the context private.
 struct OpContext {
@@ -54,6 +84,8 @@ struct OpContext {
     state: Rc<RefCell<OpState>>,
     event_loop: Rc<EventLoop>,
     roots: Roots,
+    /// Set by `terminate(code)` just before it stops JS with an uncatchable error.
+    exit_code: Cell<Option<i32>>,
 }
 
 /// The JS objects Rust holds, traced as extra GC roots. Each `Heap` stays at one address (in the
@@ -158,6 +190,7 @@ impl Engine {
             state: Rc::new(RefCell::new(state)),
             event_loop: Rc::new(EventLoop::new()?),
             roots: Roots::default(),
+            exit_code: Cell::new(None),
         });
         let job_queue;
         unsafe {
@@ -218,7 +251,7 @@ impl Engine {
         source: &str,
         filename: &str,
         sources: &[(&str, &str)],
-    ) -> Result<(), JsException> {
+    ) -> Result<(), JsError> {
         let global = self.global();
         let OpContext {
             registry, roots, ..
@@ -234,12 +267,12 @@ impl Engine {
             let mut text = transform_str_to_source_text(source);
             if !mozjs::jsapi::Evaluate2(raw, options.ptr, &mut text, bootstrap.handle_mut().into())
             {
-                return Err(take_exception(cx));
+                return Err(JsError::uncaught(take_exception(cx)));
             }
 
             rooted!(in(raw) let ops = make_ops_object(cx, registry));
             if ops.get().is_null() {
-                return Err(take_exception(cx));
+                return Err(JsError::uncaught(take_exception(cx)));
             }
             let sources = OpValue::Object(
                 sources
@@ -249,7 +282,7 @@ impl Engine {
             );
             rooted!(in(raw) let mut sources_val = UndefinedValue());
             if !from_op_value(cx, &sources, sources_val.handle_mut().into()) {
-                return Err(take_exception(cx));
+                return Err(JsError::uncaught(take_exception(cx)));
             }
             rooted!(in(raw) let args = mozjs::gc::ValueArray::<2>::new([ObjectValue(ops.get()), sources_val.get()]));
             rooted!(in(raw) let mut hooks = UndefinedValue());
@@ -260,22 +293,26 @@ impl Engine {
                 &(&args).into(),
                 hooks.handle_mut().into(),
             ) {
-                return Err(take_exception(cx));
+                return Err(JsError::uncaught(take_exception(cx)));
             }
             if !hooks.get().is_object() {
-                return Err(JsException("the bootstrap returned no hooks object".into()));
+                return Err(JsError::uncaught(
+                    "the bootstrap returned no hooks object".into(),
+                ));
             }
             roots.hooks.set(hooks.get().to_object());
             Ok(())
         }
     }
 
-    /// Calls `hooks[name](arg)` and returns its result.
-    pub(crate) fn call_hook(&mut self, name: &str, arg: OpValue) -> Result<OpValue, JsException> {
+    /// Calls `hooks[name](arg)` and returns its result. If it throws and the `onUncaughtException`
+    /// hook handles the exception, the result is `undefined`.
+    pub(crate) fn call_hook(&mut self, name: &str, arg: OpValue) -> Result<OpValue, JsError> {
         let global = self.global();
-        let hooks = self.ops.roots.hooks.get();
+        let ctx = &*self.ops;
+        let hooks = ctx.roots.hooks.get();
         if hooks.is_null() {
-            return Err(JsException(format!("{name}: no bootstrap hooks")));
+            return Err(JsError::uncaught(format!("{name}: no bootstrap hooks")));
         }
         let mut realm = AutoRealm::new(self.runtime.cx(), global);
         let cx: &mut JSContext = &mut realm;
@@ -290,11 +327,11 @@ impl Engine {
                 cname.as_ptr(),
                 hook.handle_mut().into(),
             ) {
-                return Err(take_exception(cx));
+                return after_failure(cx, ctx).map(|()| OpValue::Undefined);
             }
             rooted!(in(raw) let mut arg_val = UndefinedValue());
             if !from_op_value(cx, &arg, arg_val.handle_mut().into()) {
-                return Err(take_exception(cx));
+                return after_failure(cx, ctx).map(|()| OpValue::Undefined);
             }
             rooted!(in(raw) let args = mozjs::gc::ValueArray::<1>::new([arg_val.get()]));
             rooted!(in(raw) let mut result = UndefinedValue());
@@ -304,16 +341,41 @@ impl Engine {
                 hook.handle().into(),
                 &(&args).into(),
                 result.handle_mut().into(),
-            ) {
-                return Err(take_exception(cx));
+            ) || stopping(raw)
+            {
+                return after_failure(cx, ctx).map(|()| OpValue::Undefined);
             }
             match to_op_value(cx, result.handle().into()) {
                 Ok(value) => Ok(value),
-                Err(ConvertError::Pending) => Err(take_exception(cx)),
+                Err(ConvertError::Pending) => after_failure(cx, ctx).map(|()| OpValue::Undefined),
                 Err(ConvertError::Unsupported(msg)) => {
-                    Err(JsException(format!("{name} result: {msg}")))
+                    Err(JsError::uncaught(format!("{name} result: {msg}")))
                 }
             }
+        }
+    }
+
+    /// Whether the bootstrap returned a hook called `name`.
+    fn has_hook(&mut self, name: &std::ffi::CStr) -> bool {
+        let global = self.global();
+        let hooks = self.ops.roots.hooks.get();
+        if hooks.is_null() {
+            return false;
+        }
+        let mut realm = AutoRealm::new(self.runtime.cx(), global);
+        let cx: &mut JSContext = &mut realm;
+        unsafe {
+            let raw = cx.raw_cx();
+            rooted!(in(raw) let hooks = hooks);
+            rooted!(in(raw) let mut hook = UndefinedValue());
+            let found = JS_GetProperty(
+                raw,
+                hooks.handle().into(),
+                name.as_ptr(),
+                hook.handle_mut().into(),
+            );
+            JS_ClearPendingException(raw);
+            found && hook.get().is_object()
         }
     }
 
@@ -322,25 +384,44 @@ impl Engine {
         &mut self,
         id: PromiseId,
         result: Result<OpValue, OpError>,
-    ) -> Result<(), JsException> {
+    ) -> Result<(), JsError> {
         let global = self.global();
         let Some(promise) = self.ops.roots.promises.borrow_mut().remove(&id) else {
             return Ok(());
         };
-        let mut realm = AutoRealm::new(self.runtime.cx(), global);
-        unsafe { jobs::settle(&mut realm, &promise, result) }
-    }
-
-    /// The microtask checkpoint after each macrotask: runs every queued job, then fails with the
-    /// first rejection still unhandled (fatal, as in Node's default `--unhandled-rejections=throw`).
-    pub(crate) fn checkpoint(&mut self) -> Result<(), JsException> {
-        let global = self.global();
+        let ctx = &*self.ops;
         let mut realm = AutoRealm::new(self.runtime.cx(), global);
         unsafe {
-            jobs::run_microtasks(&mut realm)?;
-            let rejected = std::mem::take(&mut *self.ops.roots.rejected.borrow_mut());
+            if jobs::settle(&mut realm, &promise, result) {
+                Ok(())
+            } else {
+                after_failure(&mut realm, ctx)
+            }
+        }
+    }
+
+    /// The checkpoint after each macrotask: the bootstrap's `processTicksAndRejections` hook,
+    /// which runs `process.nextTick` callbacks and promise jobs in Node's order and reports
+    /// unhandled rejections. Without that hook (engine tests), it runs every queued job, then
+    /// fails with the first rejection still unhandled.
+    pub(crate) fn checkpoint(&mut self) -> Result<(), JsError> {
+        if self.has_hook(c"processTicksAndRejections") {
+            return self
+                .call_hook("processTicksAndRejections", OpValue::Undefined)
+                .map(drop);
+        }
+        let global = self.global();
+        let ctx = &*self.ops;
+        let mut realm = AutoRealm::new(self.runtime.cx(), global);
+        unsafe {
+            if !jobs::run_microtasks(realm.raw_cx()) {
+                return after_failure(&mut realm, ctx);
+            }
+            let rejected = jobs::take_rejected(&ctx.roots);
             match rejected.first() {
-                Some(promise) => Err(jobs::unhandled_rejection(&mut realm, promise)),
+                Some(promise) => Err(JsError::uncaught(jobs::unhandled_rejection(
+                    &mut realm, promise,
+                ))),
                 None => Ok(()),
             }
         }
@@ -392,6 +473,8 @@ unsafe fn make_ops_object(cx: &mut JSContext, registry: &OpRegistry) -> *mut JSO
         .map(|(i, (name, _))| (*name, async_op_native as NativeFn, Some(i as i32)));
     let engine = std::iter::once(("compileFunction", compile_function as NativeFn))
         .chain(modules::NATIVES.iter().copied())
+        .chain(host::NATIVES.iter().copied())
+        .chain(clone::NATIVES.iter().copied())
         .map(|(name, native)| (name, native, None));
     let natives = sync.chain(async_).chain(engine);
     rooted!(in(raw) let mut fun = UndefinedValue());
@@ -574,91 +657,6 @@ unsafe extern "C" fn compile_function(raw: *mut RawJSContext, argc: u32, vp: *mu
         args.rval().set(ObjectValue(JS_GetFunctionObject(fun)));
         true
     })
-}
-
-/// Takes the pending exception and formats it like Node: `String(error)`, then the frames of
-/// `error.stack` as `    at fn (file:line:col)`. A syntax error starts with its `file:line`, as
-/// its stack does not say where the bad code is.
-unsafe fn take_exception(cx: &mut JSContext) -> JsException {
-    let raw = cx.raw_cx();
-    rooted!(in(raw) let mut exception = UndefinedValue());
-    if !JS_GetPendingException(raw, exception.handle_mut().into()) {
-        return JsException("uncaught exception (uncatchable, such as out of memory)".into());
-    }
-    JS_ClearPendingException(raw);
-    format_thrown(cx, exception.handle().into())
-}
-
-/// A thrown value (rooted) formatted as [`take_exception`] describes.
-unsafe fn format_thrown(cx: &mut JSContext, value: mozjs::jsapi::HandleValue) -> JsException {
-    let raw = cx.raw_cx();
-    let mut text = string_of(cx, value)
-        .unwrap_or_else(|| "[exception could not be converted to a string]".to_owned());
-    if (*value.ptr).is_object() {
-        rooted!(in(raw) let obj = (*value.ptr).to_object());
-        if text.starts_with("SyntaxError") {
-            if let (Some(OpValue::String(file)), Some(OpValue::Number(line))) = (
-                property(cx, obj.get(), c"fileName"),
-                property(cx, obj.get(), c"lineNumber"),
-            ) {
-                text = format!("{file}:{line}\n{text}");
-            }
-        }
-        if let Some(OpValue::String(stack)) = property(cx, obj.get(), c"stack") {
-            for frame in stack.lines().filter(|l| !l.is_empty()) {
-                text.push('\n');
-                text.push_str(&node_frame(frame));
-            }
-        }
-    }
-    JsException(text)
-}
-
-/// `obj[name]` as an `OpValue`, or `None` if reading or converting it fails.
-unsafe fn property(
-    cx: &mut JSContext,
-    obj: *mut JSObject,
-    name: &std::ffi::CStr,
-) -> Option<OpValue> {
-    let raw = cx.raw_cx();
-    rooted!(in(raw) let obj = obj);
-    rooted!(in(raw) let mut value = UndefinedValue());
-    let value = if JS_GetProperty(
-        raw,
-        obj.handle().into(),
-        name.as_ptr(),
-        value.handle_mut().into(),
-    ) {
-        to_op_value(cx, value.handle().into()).ok()
-    } else {
-        None
-    };
-    JS_ClearPendingException(raw);
-    value
-}
-
-/// `String(value)`, or `None` if that throws.
-unsafe fn string_of(cx: &mut JSContext, value: mozjs::jsapi::HandleValue) -> Option<String> {
-    let raw = cx.raw_cx();
-    let s = mozjs::rust::ToString(cx, mozjs::rust::Handle::from_raw(value));
-    if s.is_null() {
-        JS_ClearPendingException(raw);
-        return None;
-    }
-    rooted!(in(raw) let s = s);
-    Some(mozjs::conversions::jsstr_to_string(
-        cx,
-        NonNull::new(s.get()).unwrap(),
-    ))
-}
-
-/// SpiderMonkey's `fn@file:line:col` as Node's `    at fn (file:line:col)`.
-fn node_frame(frame: &str) -> String {
-    match frame.split_once('@') {
-        Some(("", location)) => format!("    at {location}"),
-        Some((function, location)) => format!("    at {function} ({location})"),
-        None => format!("    at {frame}"),
-    }
 }
 
 #[cfg(test)]

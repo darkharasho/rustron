@@ -9,10 +9,14 @@
 //! the result, or rejects with the same plain error object, once the future completes. Futures
 //! run on the event loop's current-thread Tokio runtime, so they can use Tokio's I/O and timers.
 
+mod crypto;
 mod errno;
 mod loader;
+pub(crate) mod process;
 mod stdio;
+mod text;
 pub(crate) mod timers;
+mod url;
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -26,9 +30,10 @@ use crate::RuntimeOptions;
 
 /// A JS value as an op sees it.
 ///
-/// `Bytes` is a `Uint8Array` (so also a `Buffer`). JS strings become Rust strings with lone
-/// surrogates replaced by U+FFFD. Objects are their own enumerable string-keyed properties, in
-/// property order.
+/// `Bytes` is a `Uint8Array` (so also a `Buffer`) going to JS. From JS, an `ArrayBuffer` and every
+/// view of one (typed arrays, `DataView`) become `Bytes` of the bytes they view; a detached buffer
+/// or a `SharedArrayBuffer` is an error. JS strings become Rust strings with lone surrogates
+/// replaced by U+FFFD. Objects are their own enumerable string-keyed properties, in property order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OpValue {
     Undefined,
@@ -178,6 +183,7 @@ pub struct OpState {
 
 impl OpState {
     pub fn new(options: RuntimeOptions) -> OpState {
+        process::start();
         OpState {
             resources: ResourceTable::default(),
             options,
@@ -268,9 +274,13 @@ impl OpRegistry {
     /// Every built-in op.
     pub(crate) fn builtin() -> OpRegistry {
         let mut registry = OpRegistry::default();
+        crypto::register(&mut registry);
         loader::register(&mut registry);
+        process::register(&mut registry);
         stdio::register(&mut registry);
+        text::register(&mut registry);
         timers::register(&mut registry);
+        url::register(&mut registry);
         registry
     }
 }

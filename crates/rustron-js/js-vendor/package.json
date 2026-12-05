@@ -1,0 +1,16 @@
+{
+  "name": "rustron-js-vendor",
+  "private": true,
+  "description": "Dev-only: bundles the npm packages rustron-js embeds into ../js/vendor/ (npm run vendor).",
+  "type": "module",
+  "scripts": {
+    "vendor": "node vendor.mjs"
+  },
+  "dependencies": {
+    "buffer": "6.0.3",
+    "string_decoder": "1.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

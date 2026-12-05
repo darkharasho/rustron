@@ -15,16 +15,16 @@ use mozjs::glue::{
 };
 use mozjs::jsapi::{
     GetExecutionGlobalFromJSMicroTask, HandleObject, HasAnyMicroTasks, Heap, JSObject, JSTracer,
-    JS_ClearPendingException, JS_GetPendingException, JS_GetProperty, JS_IsExceptionPending,
-    MutableHandleObject, NewPromiseObject, PromiseRejectionHandlingState, RejectPromise,
-    ResolvePromise, RunJSMicroTask, SetJobQueue, SetPromiseRejectionTrackerCallback,
-    ToMaybeWrappedJSMicroTask, Value,
+    JS_ClearPendingException, JS_GetPendingException, JS_GetProperty, MutableHandleObject,
+    NewPromiseObject, PromiseRejectionHandlingState, RejectPromise, ResolvePromise, RunJSMicroTask,
+    SetJobQueue, SetPromiseRejectionTrackerCallback, ToMaybeWrappedJSMicroTask, Value,
 };
 use mozjs::jsval::UndefinedValue;
 use mozjs::rooted;
 
 use super::convert::from_op_value;
-use super::{format_thrown, property, string_of, take_exception, JsException, Roots};
+use super::uncaught::{format_thrown, property, stopping, string_of};
+use super::Roots;
 use crate::ops::{OpError, OpValue};
 
 /// The context's job queue; deleted on drop, which must come after the context is destroyed.
@@ -77,10 +77,9 @@ unsafe extern "C" fn run_jobs(_: *mut RawJSContext) {}
 /// Every microtask is a SpiderMonkey job object, so there is nothing else to trace.
 unsafe extern "C" fn trace_non_gc_microtask(_: *mut JSTracer, _: *mut Value) {}
 
-/// Runs queued jobs until none are left. A job that throws (only uncatchable errors and engine
-/// bugs do; promise reactions catch their own) is returned as the exception.
-pub(super) unsafe fn run_microtasks(cx: &mut JSContext) -> Result<(), JsException> {
-    let raw = cx.raw_cx();
+/// Runs queued jobs until none are left. `false` when a job fails: only uncatchable errors (such
+/// as `terminate`) and engine bugs do, as promise reactions catch their own.
+pub(super) unsafe fn run_microtasks(raw: *mut RawJSContext) -> bool {
     rooted!(in(raw) let mut task = UndefinedValue());
     rooted!(in(raw) let mut job = ptr::null_mut::<JSObject>());
     while HasAnyMicroTasks(raw) {
@@ -89,16 +88,12 @@ pub(super) unsafe fn run_microtasks(cx: &mut JSContext) -> Result<(), JsExceptio
         if job.get().is_null() || GetExecutionGlobalFromJSMicroTask(job.get()).is_null() {
             continue;
         }
-        if !RunJSMicroTask(raw, job.handle().into()) {
-            if JS_IsExceptionPending(raw) {
-                return Err(take_exception(cx));
-            }
-            return Err(JsException(
-                "uncaught exception in a promise job (uncatchable, such as out of memory)".into(),
-            ));
+        // `stopping`: a job can swallow `terminate`, as `import()` of a module that calls it does.
+        if !RunJSMicroTask(raw, job.handle().into()) || stopping(raw) {
+            return false;
         }
     }
-    Ok(())
+    true
 }
 
 /// Records rejected promises without handlers in `roots.rejected`, and forgets them when a
@@ -133,12 +128,12 @@ pub(super) unsafe fn new_promise(raw: *mut RawJSContext) -> *mut JSObject {
 }
 
 /// Resolves `promise` with an op's value, or rejects it with the op's plain error object (or with
-/// the exception converting the value threw).
+/// the exception converting the value threw). `false` with an exception pending on failure.
 pub(super) unsafe fn settle(
     cx: &mut JSContext,
     promise: &Heap<*mut JSObject>,
     result: Result<OpValue, OpError>,
-) -> Result<(), JsException> {
+) -> bool {
     let raw = cx.raw_cx();
     rooted!(in(raw) let promise = promise.get());
     rooted!(in(raw) let mut value = UndefinedValue());
@@ -150,29 +145,25 @@ pub(super) unsafe fn settle(
         fulfil
     } else {
         if !JS_GetPendingException(raw, value.handle_mut().into()) {
-            return Err(take_exception(cx));
+            return false;
         }
         JS_ClearPendingException(raw);
         false
     };
-    let settled = if fulfil {
+    if fulfil {
         ResolvePromise(raw, promise.handle().into(), value.handle().into())
     } else {
         RejectPromise(raw, promise.handle().into(), value.handle().into())
-    };
-    if settled {
-        Ok(())
-    } else {
-        Err(take_exception(cx))
     }
 }
 
 /// What Node prints for an unhandled rejection: the error's stack, or for a reason that is not an
-/// error, Node's `UnhandledPromiseRejection` error naming it.
+/// error, Node's `UnhandledPromiseRejection` error naming it. (Only without the bootstrap's own
+/// handling, `internal/process.js`.)
 pub(super) unsafe fn unhandled_rejection(
     cx: &mut JSContext,
     promise: &Heap<*mut JSObject>,
-) -> JsException {
+) -> String {
     let raw = cx.raw_cx();
     rooted!(in(raw) let promise = promise.get());
     rooted!(in(raw) let mut reason = UndefinedValue());
@@ -186,12 +177,19 @@ pub(super) unsafe fn unhandled_rejection(
     } else {
         string_of(cx, reason.handle().into()).unwrap_or_default()
     };
-    JsException(format!(
+    format!(
         "UnhandledPromiseRejection: This error originated either by throwing inside of an async \
          function without a catch block, or by rejecting a promise which was not handled with \
          .catch(). The promise rejected with the reason \"{described}\". {{\n  \
          code: 'ERR_UNHANDLED_REJECTION'\n}}"
-    ))
+    )
+}
+
+/// The promises rejected without a handler since the last call, oldest first, and forgets them.
+// Boxed: a `Heap` must not move.
+#[allow(clippy::vec_box)]
+pub(super) fn take_rejected(roots: &Roots) -> Vec<Box<Heap<*mut JSObject>>> {
+    std::mem::take(&mut *roots.rejected.borrow_mut())
 }
 
 /// `obj.constructor.name`, or `Object`.
