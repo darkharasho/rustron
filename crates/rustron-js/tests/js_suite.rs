@@ -1,0 +1,164 @@
+//! Runs every `tests/js/<area>/*.{js,mjs,cjs}` file under `rustron-node` and checks it against the
+//! sibling `<name>.out` file (exact stdout) and the file's header comments:
+//!
+//! - `// exit: N` sets the expected exit code (default 0);
+//! - `// stderr-contains: <text>` requires `<text>` in stderr (may repeat);
+//! - `// rustron-only` skips the Node comparison (for tests of internals).
+//!
+//! Headers are the leading `//` comment lines of the file. Unless a file is `rustron-only`, the same
+//! checks also run against `node` when Node v24 is on PATH, so the `.out` files stay Node's output.
+//!
+//! One `#[test]` per area directory: `cargo test -p rustron-js --test js_suite <area>`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+
+const RUSTRON_NODE: &str = env!("CARGO_BIN_EXE_rustron-node");
+const NODE_MAJOR: &str = "v24.";
+
+macro_rules! js_areas {
+    ($($name:ident $(=> $dir:literal)?),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                run_area(js_areas!(@dir $name $($dir)?));
+            }
+        )*
+    };
+    (@dir $name:ident) => { stringify!($name) };
+    (@dir $name:ident $dir:literal) => { $dir };
+}
+
+js_areas! {
+    basic,
+}
+
+#[derive(Debug, Default)]
+struct Headers {
+    exit: i32,
+    stderr_contains: Vec<String>,
+    rustron_only: bool,
+}
+
+fn parse_headers(source: &str) -> Headers {
+    let mut headers = Headers::default();
+    for line in source.lines() {
+        let Some(comment) = line.trim().strip_prefix("//") else {
+            break;
+        };
+        let comment = comment.trim();
+        if let Some(code) = comment.strip_prefix("exit:") {
+            headers.exit = code.trim().parse().expect("`// exit:` needs an integer");
+        } else if let Some(text) = comment.strip_prefix("stderr-contains:") {
+            headers.stderr_contains.push(text.trim().to_owned());
+        } else if comment == "rustron-only" {
+            headers.rustron_only = true;
+        }
+    }
+    headers
+}
+
+fn area_files(area: &str) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/js")
+        .join(area);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| {
+            p.is_file()
+                && matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("js" | "mjs" | "cjs")
+                )
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no tests in {}", dir.display());
+    files
+}
+
+/// `Some(path)` when `node` on PATH is the reference major version.
+fn reference_node() -> Option<&'static str> {
+    static NODE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *NODE.get_or_init(|| {
+        let out = Command::new("node").arg("--version").output().ok()?;
+        let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if version.starts_with(NODE_MAJOR) {
+            Some("node")
+        } else {
+            eprintln!("note: node {version:?} is not {NODE_MAJOR}x; skipping Node comparison");
+            None
+        }
+    })
+}
+
+fn run(program: &str, file: &Path) -> Output {
+    Command::new(program)
+        .arg(file)
+        .current_dir(file.parent().unwrap())
+        .output()
+        .unwrap_or_else(|e| panic!("running {program}: {e}"))
+}
+
+fn check(
+    program: &str,
+    file: &Path,
+    headers: &Headers,
+    expected: &str,
+    failures: &mut Vec<String>,
+) {
+    let out = run(program, file);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let name = format!("{} under {program}", file.display());
+    let mut problems = Vec::new();
+    if stdout != expected {
+        problems.push(format!(
+            "stdout differs\n--- expected\n{expected}--- actual\n{stdout}---"
+        ));
+    }
+    if out.status.code() != Some(headers.exit) {
+        problems.push(format!(
+            "exit code {:?}, expected {}",
+            out.status.code(),
+            headers.exit
+        ));
+    }
+    for text in &headers.stderr_contains {
+        if !stderr.contains(text.as_str()) {
+            problems.push(format!("stderr lacks {text:?}"));
+        }
+    }
+    if !problems.is_empty() {
+        failures.push(format!(
+            "{name}:\n{}\n--- stderr\n{stderr}---",
+            problems.join("\n")
+        ));
+    }
+}
+
+fn run_area(area: &str) {
+    let mut failures = Vec::new();
+    for file in area_files(area) {
+        let source = std::fs::read_to_string(&file).unwrap();
+        let headers = parse_headers(&source);
+        let out_file = file.with_extension("out");
+        let expected = std::fs::read_to_string(&out_file)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", out_file.display()))
+            .replace("\r\n", "\n");
+        check(RUSTRON_NODE, &file, &headers, &expected, &mut failures);
+        if !headers.rustron_only {
+            if let Some(node) = reference_node() {
+                check(node, &file, &headers, &expected, &mut failures);
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failure(s):\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}

@@ -1,0 +1,256 @@
+//! The op boundary, through test bootstraps: `(ops, sources) => (arg) => result`.
+
+use std::path::Path;
+
+use super::*;
+use crate::ops::{OpError, ResourceTable};
+use crate::RuntimeOptions;
+
+fn echo(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    Ok(OpValue::Array(args))
+}
+
+fn empty_bytes(_: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
+    Ok(OpValue::Bytes(Vec::new()))
+}
+
+fn fail_open(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let Some(OpValue::String(path)) = args.first() else {
+        panic!("want a path")
+    };
+    let err = std::io::Error::from(std::io::ErrorKind::NotFound);
+    Err(OpError::from_io(&err, "open", Some(Path::new(path))))
+}
+
+fn count(state: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let id = state.resources.add(());
+    Ok(OpValue::Number(id.into()))
+}
+
+fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsException> {
+    let mut registry = OpRegistry::default();
+    registry.sync("echo", echo);
+    registry.sync("emptyBytes", empty_bytes);
+    registry.sync("failOpen", fail_open);
+    registry.sync("count", count);
+    let options = RuntimeOptions {
+        argv: vec![],
+        exec_path: "x".into(),
+        cwd: ".".into(),
+    };
+    let state = OpState {
+        resources: ResourceTable::default(),
+        options,
+    };
+    let mut engine = Engine::new(registry, state).unwrap();
+    engine.call_bootstrap(bootstrap, "test-bootstrap", crate::JS_SOURCES, arg)
+}
+
+fn s(v: &str) -> OpValue {
+    OpValue::String(v.into())
+}
+
+#[test]
+fn values_round_trip() {
+    let result = run(
+        "(ops) => (arg) => ops.echo(arg, 'é\\uD800x', new Uint8Array([0, 255]), [1, { a: null }], \
+         2n ** 40n, -1.5, true, undefined, { 'k-1': [], 2: 'two' })",
+        OpValue::Object(vec![(
+            "nested".into(),
+            OpValue::Array(vec![OpValue::BigInt(-7), OpValue::Bytes(vec![1, 2])]),
+        )]),
+    )
+    .unwrap();
+    let expected = OpValue::Array(vec![
+        OpValue::Object(vec![(
+            "nested".into(),
+            OpValue::Array(vec![OpValue::BigInt(-7), OpValue::Bytes(vec![1, 2])]),
+        )]),
+        s("é\u{FFFD}x"),
+        OpValue::Bytes(vec![0, 255]),
+        OpValue::Array(vec![
+            OpValue::Number(1.0),
+            OpValue::Object(vec![("a".into(), OpValue::Null)]),
+        ]),
+        OpValue::BigInt(1 << 40),
+        OpValue::Number(-1.5),
+        OpValue::Bool(true),
+        OpValue::Undefined,
+        OpValue::Object(vec![
+            ("2".into(), s("two")),
+            ("k-1".into(), OpValue::Array(vec![])),
+        ]),
+    ]);
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn empty_bytes_are_an_empty_uint8array() {
+    let result = run(
+        "(ops) => () => { const b = ops.emptyBytes(); \
+         return [b instanceof Uint8Array, b.length, ops.echo(new Uint8Array(0))[0].length]; }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    let n = |x: f64| OpValue::Number(x);
+    assert_eq!(
+        result,
+        OpValue::Array(vec![OpValue::Bool(true), n(0.0), n(0.0)])
+    );
+}
+
+#[test]
+fn negative_zero_survives() {
+    let result = run(
+        "(ops) => () => Object.is(ops.echo(-0)[0], -0)",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(result, OpValue::Bool(true));
+}
+
+#[test]
+fn op_errors_become_node_errors() {
+    let result = run(
+        "(ops, sources) => () => {
+           const module = { exports: {} };
+           ops.compileFunction(sources['internal/errors.js'], 'node:internal/errors', ['exports', 'require', 'module', 'internal'])
+             (module.exports, null, module, { ops });
+           try { ops.failOpen('/nope'); } catch (raw) {
+             const e = module.exports.fromOpError(raw);
+             return [e instanceof Error, e.message, Object.keys(e).join(), e.code, e.errno, e.syscall, e.path];
+           }
+         }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    let errno = if cfg!(windows) { -4058.0 } else { -2.0 };
+    assert_eq!(
+        result,
+        OpValue::Array(vec![
+            OpValue::Bool(true),
+            s("ENOENT: no such file or directory, open '/nope'"),
+            s("errno,code,syscall,path"),
+            s("ENOENT"),
+            OpValue::Number(errno),
+            s("open"),
+            s("/nope"),
+        ])
+    );
+}
+
+#[test]
+fn unconvertible_arguments_throw() {
+    let result = run(
+        "(ops) => () => [() => 1, Symbol('s'), 2n ** 64n].map((v) => { try { ops.echo(v); return 'no throw'; } catch (e) { return e.message; } })",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        OpValue::Array(vec![
+            s("ops.echo: argument 0: cannot pass a function"),
+            s("ops.echo: argument 0: cannot pass a symbol"),
+            s("ops.echo: argument 0: BigInt does not fit in 64 bits"),
+        ])
+    );
+}
+
+#[test]
+fn cyclic_arguments_throw() {
+    let result = run(
+        "(ops) => () => { const a = []; a.push(a); try { ops.echo(a); } catch (e) { return e.message; } }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        s("ops.echo: argument 0: object nested too deeply (or cyclic)")
+    );
+}
+
+#[test]
+fn ops_share_state() {
+    let result = run(
+        "(ops) => () => [ops.count(), ops.count()]",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        OpValue::Array(vec![OpValue::Number(1.0), OpValue::Number(2.0)])
+    );
+}
+
+#[test]
+fn compile_function_names_the_file() {
+    let result = run(
+        "(ops) => () => { const f = ops.compileFunction('return [a + b, new Error().stack];', 'virtual.js', ['a', 'b']); return f(1, 2); }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    let OpValue::Array(items) = result else {
+        panic!()
+    };
+    assert_eq!(items[0], OpValue::Number(3.0));
+    let OpValue::String(stack) = &items[1] else {
+        panic!()
+    };
+    assert!(stack.starts_with("@virtual.js:1:"), "stack: {stack}");
+}
+
+#[test]
+fn uncaught_exceptions_are_formatted_like_node() {
+    let err = run("(ops) => function runMain() { function inner() { throw new RangeError('boom'); } inner(); }", OpValue::Undefined)
+        .unwrap_err();
+    let mut lines = err.0.lines();
+    assert_eq!(lines.next(), Some("RangeError: boom"));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("    at inner (test-bootstrap:1:"),
+        "{}",
+        err.0
+    );
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("    at runMain (test-bootstrap:1:"),
+        "{}",
+        err.0
+    );
+}
+
+#[test]
+fn thrown_primitives_are_printed() {
+    let err = run("(ops) => () => { throw 42; }", OpValue::Undefined).unwrap_err();
+    assert_eq!(err.0, "42");
+}
+
+#[test]
+fn syntax_errors_name_the_file_and_line() {
+    let err = run("(ops) => () => {", OpValue::Undefined).unwrap_err();
+    assert!(
+        err.0.starts_with("test-bootstrap:1\nSyntaxError: "),
+        "{}",
+        err.0
+    );
+    let err = run(
+        "(ops) => () => ops.compileFunction('\\n\\nlet x = ;', 'bad.js', [])",
+        OpValue::Undefined,
+    )
+    .unwrap_err();
+    assert!(err.0.starts_with("bad.js:3\nSyntaxError: "), "{}", err.0);
+}
+
+#[test]
+fn op_panics_become_js_errors() {
+    let result = run(
+        "(ops) => () => { try { ops.failOpen(1); } catch (e) { return e.message; } }",
+        OpValue::Undefined,
+    )
+    .unwrap();
+    assert_eq!(result, s("internal error in failOpen: want a path"));
+}

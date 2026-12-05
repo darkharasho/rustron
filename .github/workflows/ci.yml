@@ -122,6 +122,16 @@ jobs:
         with:
           cache-directories: ~/.cargo
 
+      # rustron-js (main-process JS) builds without Servo: a quick check before the long host build.
+      # Release, to share the mozjs compile with the steps below. Niced on the self-hosted machine.
+      - name: Test rustron-js (Linux)
+        if: runner.os == 'Linux'
+        run: nice -n 19 cargo test -p rustron-js --release -j 4
+
+      - name: Test rustron-js (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test -p rustron-js --release
+
       - name: Test
         run: cargo test --workspace --release  # release: shares one Servo compile with the build step below
 
