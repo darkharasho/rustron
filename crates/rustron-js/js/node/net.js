@@ -410,6 +410,9 @@ class Server extends EventEmitter {
       const rid = this[kRid];
       this[kRid] = undefined;
       this[kCloseHandle](rid);
+      // A closing libuv handle keeps Node's loop alive until its close callback, a turn later
+      // ('beforeExit' listeners rely on it); the op closes at once, so an immediate stands in.
+      setImmediate(() => {});
     }
     this._emitCloseIfDrained();
     return this;
