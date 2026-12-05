@@ -72,21 +72,21 @@ impl Timers {
         !self.immediates.is_empty()
     }
 
-    pub(crate) fn immediate_count(&self) -> usize {
-        self.immediates.len()
+    /// The whole queue, for one check phase: immediates queued while it runs wait for the next.
+    pub(crate) fn take_immediates(&mut self) -> VecDeque<HandleId> {
+        std::mem::take(&mut self.immediates)
     }
 }
 
 impl OpState {
-    /// The next queued immediate that wasn't cleared, with its handle released.
-    pub(crate) fn pop_immediate(&mut self) -> Option<HandleId> {
-        while let Some(id) = self.timers.immediates.pop_front() {
-            if self.handles.is_live(id) {
-                self.release(id);
-                return Some(id);
-            }
+    /// Whether to run immediate `id` from a taken queue: `false` if it was cleared (even during
+    /// this phase), else `true` with its handle released.
+    pub(crate) fn start_immediate(&mut self, id: HandleId) -> bool {
+        let live = self.handles.is_live(id);
+        if live {
+            self.release(id);
         }
-        None
+        live
     }
 }
 
@@ -248,10 +248,15 @@ mod tests {
             })
             .collect();
         immediate_clear(&mut s, vec![n(ids[1].0.into())]).unwrap();
-        assert_eq!(s.pop_immediate(), Some(ids[0]));
+        let queue = s.timers.take_immediates();
+        assert_eq!(Vec::from(queue.clone()), ids, "cleared entries stay queued");
+        assert!(!s.timers.has_immediates());
+        let run: Vec<HandleId> = queue
+            .into_iter()
+            .filter(|id| s.start_immediate(*id))
+            .collect();
+        assert_eq!(run, vec![ids[0], ids[2]]);
         assert!(!s.handles.is_live(ids[0]), "a run immediate is released");
-        assert_eq!(s.pop_immediate(), Some(ids[2]));
-        assert_eq!(s.pop_immediate(), None);
         assert!(!s.handles.any_refed());
     }
 

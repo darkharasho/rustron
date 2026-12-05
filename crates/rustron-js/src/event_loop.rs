@@ -149,10 +149,11 @@ pub(crate) fn run(engine: &mut Engine) -> Result<(), JsException> {
         }
 
         // Only those queued before this phase; ones they queue wait for the next turn.
-        let queued = state.borrow().timers.immediate_count();
-        for _ in 0..queued {
-            let next = state.borrow_mut().pop_immediate();
-            let Some(id) = next else { break };
+        let queued = state.borrow_mut().timers.take_immediates();
+        for id in queued {
+            if !state.borrow_mut().start_immediate(id) {
+                continue;
+            }
             engine.call_hook("runImmediate", OpValue::Number(id.0.into()))?;
             engine.checkpoint()?;
         }
