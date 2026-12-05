@@ -31,11 +31,34 @@ function validateCallback(callback) {
   if (typeof callback !== 'function') throw invalidArgType('callback', 'function', callback);
 }
 
-// Node's coercion: anything outside 1..2^31-1 (or NaN) becomes 1 ms.
+let warnedNegativeNumber = false;
+let warnedNotNumber = false;
+
+// Node's coercion: anything outside 1..2^31-1 (or NaN) becomes 1 ms, with a warning (negative
+// and NaN ones once per process). Node schedules on whole milliseconds, so the delay is
+// truncated: timers of 1 and 1.8 ms run in the order they were set.
 function delayOf(after) {
+  if (after === undefined) return 1;
   after *= 1;
-  return after >= 1 && after <= TIMEOUT_MAX ? after : 1;
+  if (!(after >= 1 && after <= TIMEOUT_MAX)) {
+    if (after > TIMEOUT_MAX) {
+      process.emitWarning(`${after} does not fit into a 32-bit signed integer.` +
+                          '\nTimeout duration was set to 1.', 'TimeoutOverflowWarning');
+    } else if (after < 0 && !warnedNegativeNumber) {
+      warnedNegativeNumber = true;
+      process.emitWarning(`${after} is a negative number.` +
+                          '\nTimeout duration was set to 1.', 'TimeoutNegativeWarning');
+    } else if (Number.isNaN(after) && !warnedNotNumber) {
+      warnedNotNumber = true;
+      process.emitWarning(`${after} is not a number.` +
+                          '\nTimeout duration was set to 1.', 'TimeoutNaNWarning');
+    }
+    return 1;
+  }
+  return Math.trunc(after);
 }
+
+const { apply } = Reflect;
 
 class Timeout {
   #id;
@@ -73,7 +96,7 @@ class Timeout {
   #run() {
     this.#state = 'running';
     try {
-      this.#callback.apply(this, this.#args);
+      apply(this.#callback, this, this.#args);
     } finally {
       if (this.#state === 'running') {
         if (this.#repeat) {
@@ -101,20 +124,23 @@ class Timeout {
     return this.#state === 'armed' || this.#state === 'running';
   }
 
+  // ref, unref and hasRef do nothing on a `this` that isn't a Timeout, as in Node.
   ref() {
+    if (!(#id in this)) return this;
     this.#refed = true;
     if (this.#live()) ops.handleRef(this.#id);
     return this;
   }
 
   unref() {
+    if (!(#id in this)) return this;
     this.#refed = false;
     if (this.#live()) ops.handleUnref(this.#id);
     return this;
   }
 
   hasRef() {
-    return this.#refed;
+    return #id in this ? this.#refed : undefined;
   }
 
   // Restarts the countdown from now, and brings back a timer that has already fired.
@@ -162,7 +188,7 @@ class Immediate {
   // Rust has already released the handle.
   #run() {
     immediates.delete(this.#id);
-    this.#callback.apply(this, this.#args);
+    apply(this.#callback, this, this.#args);
     runNextTicks();
   }
 
