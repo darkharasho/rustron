@@ -360,7 +360,8 @@ function comparePatternKeys(a, b) {
 
 // PACKAGE_EXPORTS_RESOLVE
 function resolveExports(pkgDir, exports, subpath, mode) {
-  const conditions = ['node', mode === 'import' ? 'import' : 'require'];
+  // Node 24's conditions; `module-sync` is matched in both modes, as require() loads ES modules.
+  const conditions = ['node', mode === 'import' ? 'import' : 'require', 'module-sync'];
   const keys = exports !== null && typeof exports === 'object' && !Array.isArray(exports) ? ObjectKeys(exports) : [];
   const hasSubpaths = keys.length > 0 && keys[0].startsWith('.');
   const map = hasSubpaths ? exports : { '.': exports };

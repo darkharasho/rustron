@@ -5,6 +5,8 @@ console.log(require('dual/feature/x').feature);
 console.log(require('dual/feature/$&').feature);
 console.log(require('dual/package.json').name);
 console.log(require('cond'));
+// Node 24 matches `module-sync` for require() and import alike.
+console.log(require('syncpkg').kind);
 console.log(require('plain').main);
 try {
   require('dual/private.js');
@@ -16,4 +18,8 @@ import('dual')
     console.log(ns.branch);
     return import('dual/feature/x');
   })
-  .then((ns) => console.log(ns.feature));
+  .then((ns) => {
+    console.log(ns.feature);
+    return import('syncpkg');
+  })
+  .then((ns) => console.log(ns.kind));
