@@ -6,13 +6,13 @@ Date: 2026-11-08. Status: draft, waiting for approval.
 
 Rustron is a drop-in replacement for Electron, with the host written in Rust. An Electron app moves to it by changing its build configuration, not its code. `import { app, BrowserWindow, ipcMain } from 'electron'` keeps working, the preload script keeps working, and the renderer keeps working.
 
-Why: memory use and download size. A small Electron app ships about 300MB unpacked; HML's own code is 18MB of that. A blank Electron window uses about 277MB of memory. Michael (the owner) maintains 22 Electron apps, mostly used on Windows with a sizeable Linux and Steam Deck share, and every one of them pays that cost.
+Why: memory use and download size. A small Electron app ships about 300MB unpacked; HML's own code is 18MB of that. A blank Electron window uses about 277MB of memory. darkharasho (the owner) maintains 22 Electron apps, mostly used on Windows with a sizeable Linux and Steam Deck share, and every one of them pays that cost.
 
-Rustron is public open source, but **Michael's own apps come first**. Features, ordering and bug priority are decided by what those 22 apps need. Other people's apps are welcome but don't set priorities.
+Rustron is public open source, but **darkharasho's own apps come first**. Features, ordering and bug priority are decided by what those 22 apps need. Other people's apps are welcome but don't set priorities.
 
 ## Goals
 
-1. All 22 of Michael's Electron apps (listed below) run on Rustron with **no app code changes**, only build configuration changes.
+1. All 22 of darkharasho's Electron apps (listed below) run on Rustron with **no app code changes**, only build configuration changes.
 2. Smaller and lighter than Electron: smaller installers, smaller unpacked size, less memory per app.
 3. Windows and Linux first. macOS comes later and must not be designed out.
 4. A `rustron` command line tool that replaces electron-builder and produces installers that work with the apps' existing auto-update flow.
@@ -28,7 +28,7 @@ Rustron is public open source, but **Michael's own apps come first**. Features, 
 
 ## Anti-goal: it must not be slower or buggier than Electron
 
-In Michael's words, the project fails "if it's slower or buggier than electron", even if it is smaller. That turns into two hard rules:
+In darkharasho's words, the project fails "if it's slower or buggier than electron", even if it is smaller. That turns into two hard rules:
 
 1. **Per-app parity gate.** An app ships on Rustron only when, on the same machine, it is at least as fast and as stable as the same app on Electron. The measurements are listed under "Parity gate".
 2. **One-line escape hatch.** Any app that fails the gate on the Servo engine can switch to the CEF (Chromium) engine with one line of config, and keep everything else about Rustron. An app that hasn't passed on either engine stays on Electron.
@@ -42,7 +42,7 @@ In Michael's words, the project fails "if it's slower or buggier than electron",
 - Both engines are bundled with the app. No system web views on any platform.
 - The engine interface is designed so the Electron API layer doesn't know which engine is underneath. Engine-specific features (for example `<webview>` and `WebContentsView`, which are CEF-only at first) fail with a clear error on Servo.
 
-### Processes (Claude's call, Michael asked for a recommendation)
+### Processes (Claude's call, darkharasho asked for a recommendation)
 
 Rustron uses Electron's process layout:
 - **The main process** runs the app's main-process JavaScript and the Node layer.
@@ -140,10 +140,10 @@ Apps move one at a time. An app that hasn't moved stays on Electron. Repos are i
 - Speed, median of 6 launches: launch to grid 379 vs 544ms; scrolling 120fps on both with no long frames; JSON and `localeCompare` slower, plain loops 20% faster on SpiderMonkey.
 - Caveats: Linux only, one screen, simulated input, a game running in the background, and main-process speed was not measured directly.
 
-## Calls made by Claude (not yet confirmed by Michael)
+## Calls made by Claude (not yet confirmed by darkharasho)
 
 - **The first plan covers stage 1 only.** That means HML shipping on Rustron on Windows and Linux, with the Node layer, the Servo fixes, the CLI and the parity gate built only as far as HML needs them. Later stages get their own plans and grow these parts.
-- **Who builds it:** Michael, working with AI agents, not a team. Milestones are cut small enough that each one ends with something you can run.
+- **Who builds it:** darkharasho, working with AI agents, not a team. Milestones are cut small enough that each one ends with something you can run.
 - **Windows proof comes early.** The spike ran only on Linux, so the first milestone runs HML's renderer in Servo on Windows and measures it before any deep work starts.
 - **Gate machines:** a Windows desktop and a Linux desktop, on both X11 and Wayland, plus a Steam Deck in Gaming Mode for apps people use there (HML first).
 

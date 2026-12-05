@@ -25,7 +25,7 @@ What HML needs (surveyed 2026-11-08 from `~/Documents/GitHub/hml/src/main` and `
 - A Rust host opens a Servo window and serves an app folder over `app://`.
 - A bench tool measures it against Electron.
 - Both run on Linux and Windows, with Windows CI.
-- Michael runs the bench on a Windows machine. Its report is the go/no-go for building the rest on Servo.
+- darkharasho runs the bench on a Windows machine. Its report is the go/no-go for building the rest on Servo.
 
 **M2 — Main-process JavaScript.**
 - SpiderMonkey (the `mozjs` build Servo already links) runs in the host's main process, with a Tokio event loop.

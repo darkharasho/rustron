@@ -21,7 +21,7 @@
 - Windows and Linux. Nothing may be Linux-only unless it has a Windows counterpart in the same task; macOS is not needed but must not be designed out (`cfg` branches only, no `#[cfg(not(windows))]` that means "Linux").
 - No system web views. The renderer is Servo only. CEF is out of M1, but the Servo-specific code stays in `servo_window.rs` behind `run_window`/`run_headless`, so a second engine can sit beside it later.
 - Servo is pinned to rev `75d20deef`. The workspace `rust-toolchain.toml` is a copy of Servo's at that rev.
-- Heavy commands (Servo builds, test runs) on Michael's machine run as `nice -n 19 taskset -c 0-3 …` with `CARGO_BUILD_JOBS=4`, because the machine freezes under load. A first Servo build takes a long time; don't run two builds at once.
+- Heavy commands (Servo builds, test runs) on darkharasho's machine run as `nice -n 19 taskset -c 0-3 …` with `CARGO_BUILD_JOBS=4`, because the machine freezes under load. A first Servo build takes a long time; don't run two builds at once.
 - Parity gate rules (spec "Parity gate"):
   - Times must be "not slower". **Plan decision:** that means `rustron ≤ electron × (1 + tolerance)`, with a default tolerance of `0.05` to absorb run-to-run noise, overridable with `--tolerance`.
   - Memory must be strictly lower.
@@ -304,7 +304,7 @@ The time rule passes when `r ≤ e × (1 + tolerance)`. Any row where either sid
   5. uploads an artifact `rustron-m1-<os>` with the two binaries and whatever runtime files the host needs next to it (Servo `resources/`, if the pinned rev still loads them from disk).
 
 - [ ] **Step 1: Write `ci.yml`** as described. Set `timeout-minutes: 180`, because a cold Servo build is long.
-- [ ] **Step 2: Push and watch the run.** This needs a GitHub remote. Creating the public `darkharasho/rustron` repo is outward-facing, so ask Michael before running `gh repo create darkharasho/rustron --public --source . --push`. After pushing, show the run with the CI watcher card.
+- [ ] **Step 2: Push and watch the run.** This needs a GitHub remote. Creating the public `darkharasho/rustron` repo is outward-facing, so ask darkharasho before running `gh repo create darkharasho/rustron --public --source . --push`. After pushing, show the run with the CI watcher card.
   Expected: both jobs green. The Windows job must run and pass `kills_whole_tree` and `tree_memory_counts_children`.
 - [ ] **Step 3: Fix whatever the Windows build reveals.** The usual culprits are paths, `cfg` gaps and missing `win32job` handling. Repeat until both jobs are green, and commit each fix with a `fix(ci): …` message.
 
@@ -318,8 +318,8 @@ The time rule passes when `r ≤ e × (1 + tolerance)`. Any row where either sid
 **Interfaces:**
 - Consumes: the CI artifact `rustron-m1-windows` (Task 5) and the bench CLI (Task 4).
 
-- [ ] **Step 1: Get the fixture to the Windows machine.** Pack it with `tar czf ~/rustron-fixture.tgz -C ~/dev/rustron-spike www`, and hand the file to Michael directly. It is never uploaded anywhere public.
-- [ ] **Step 2: Have Michael run it on the Windows machine.** Steps to give him:
+- [ ] **Step 1: Get the fixture to the Windows machine.** Pack it with `tar czf ~/rustron-fixture.tgz -C ~/dev/rustron-spike www`, and hand the file to darkharasho directly. It is never uploaded anywhere public.
+- [ ] **Step 2: Have darkharasho run it on the Windows machine.** Steps to give him:
   1. Unzip the artifact.
   2. Extract the fixture.
   3. Run `npm i electron@44.7.2` in an empty folder, to match HML's Electron version.
@@ -333,5 +333,5 @@ The time rule passes when `r ≤ e × (1 + tolerance)`. Any row where either sid
   - `completed runs`, `launch`, `scroll frame median`, `long frames` and `JS errors` pass.
 
   The known must-fix rows (memory with covers, typing p95, JSON, sort) may fail; they belong to M4. They are only recorded, with each failure and its size listed as M4 input.
-  **No-go** if any of the go rows fail on Windows. In that case the file lists the failures, and the next step is a conversation with Michael about whether to do Windows-specific Servo work or move CEF earlier. Not a quiet change of plan.
-- [ ] **Step 5: Commit** — `git add docs/results && git commit -m "docs: M1 results and go/no-go"`. Then tell Michael the verdict along with the two report tables.
+  **No-go** if any of the go rows fail on Windows. In that case the file lists the failures, and the next step is a conversation with darkharasho about whether to do Windows-specific Servo work or move CEF earlier. Not a quiet change of plan.
+- [ ] **Step 5: Commit** — `git add docs/results && git commit -m "docs: M1 results and go/no-go"`. Then tell darkharasho the verdict along with the two report tables.
