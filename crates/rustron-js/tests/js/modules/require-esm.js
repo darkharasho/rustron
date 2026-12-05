@@ -13,3 +13,9 @@ for (const file of ['./fixtures/esm/tla.mjs', './fixtures/esm/imports-tla.mjs'])
     console.log(err.code, err.message.split('\n')[0]);
   }
 }
+// A synchronous throw is thrown by require(), and is not also an unhandled rejection.
+try {
+  require('./fixtures/esm/throws.mjs');
+} catch (err) {
+  console.log(err.message);
+}

@@ -18,7 +18,7 @@
 //! `compileJsonModule(source, filename)`, `moduleLoad(module)`, `moduleLink(module)`, `moduleEvaluate(module)` (the
 //! evaluation promise, from `ModuleEvaluate`), `moduleNamespace(module)`, and
 //! `promiseState(promise)` / `promiseResult(promise)` to see synchronously whether evaluation
-//! finished.
+//! finished, and `promiseMarkHandled(promise)` (`SetAnyPromiseIsHandled`).
 
 use std::ffi::{CStr, CString};
 use std::ptr::{self, NonNull};
@@ -31,8 +31,8 @@ use mozjs::jsapi::{
     Handle, HandleObject, HandleValue, HandleValueArray, IsPromiseObject, JSObject, JSRuntime,
     JSScript, JS_CallFunctionValue, JS_DefineProperty, JS_GetContextPrivate, JS_GetProperty,
     JS_GetScriptFilename, JS_HasOwnProperty, JS_NewPlainObject, JS_SetPendingException,
-    LoadRequestedModules, ModuleEvaluate, ModuleLink, PromiseState, SetModuleLoadHook,
-    SetModuleMetadataHook, Value, JSPROP_ENUMERATE,
+    LoadRequestedModules, ModuleEvaluate, ModuleLink, PromiseState, SetAnyPromiseIsHandled,
+    SetModuleLoadHook, SetModuleMetadataHook, Value, JSPROP_ENUMERATE,
 };
 use mozjs::jsval::{BooleanValue, NullValue, ObjectValue, StringValue, UndefinedValue};
 use mozjs::rooted;
@@ -52,6 +52,7 @@ pub(super) const NATIVES: &[(&str, NativeFn)] = &[
     ("moduleNamespace", module_namespace),
     ("promiseState", promise_state),
     ("promiseResult", promise_result),
+    ("promiseMarkHandled", promise_mark_handled),
 ];
 
 pub(super) unsafe fn install_hooks(rt: *mut JSRuntime) {
@@ -324,6 +325,27 @@ unsafe extern "C" fn promise_result(raw: *mut RawJSContext, argc: u32, vp: *mut 
         };
         rooted!(in(raw) let promise = promise);
         JS_GetPromiseResult(promise.handle().into(), args.rval());
+        true
+    })
+}
+
+/// `promiseMarkHandled(promise)`: a rejection of `promise` is no longer unhandled (and so not
+/// fatal), without adding a reaction through the user-replaceable `Promise.prototype.then`.
+unsafe extern "C" fn promise_mark_handled(
+    raw: *mut RawJSContext,
+    argc: u32,
+    vp: *mut Value,
+) -> bool {
+    let args = CallArgs::from_vp(vp, argc);
+    guarded(raw, "promiseMarkHandled", || {
+        let Some(promise) = promise_arg(raw, &args, "promiseMarkHandled") else {
+            return false;
+        };
+        rooted!(in(raw) let promise = promise);
+        if !SetAnyPromiseIsHandled(raw, promise.handle().into()) {
+            return false;
+        }
+        args.rval().set(UndefinedValue());
         true
     })
 }

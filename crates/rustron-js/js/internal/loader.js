@@ -838,10 +838,13 @@ function requireESM(path, parent) {
     throw isEvaluatingError(err) ? requireCycleError(path, parent) : err;
   }
   const state = ops.promiseState(promise);
-  if (state !== 'fulfilled') {
-    // Already reported here; keep the rejection from also being fatal.
-    promise.then(undefined, () => {});
-    if (state === 'pending') throw requireAsyncError(path, parent);
+  // Pending means top-level await. SpiderMonkey cannot tell before evaluating, so unlike in Node
+  // the module has run up to its first await and the rest still runs; the promise is left
+  // unhandled so an error it throws later is fatal, not lost.
+  if (state === 'pending') throw requireAsyncError(path, parent);
+  if (state === 'rejected') {
+    // Thrown here instead, so not also an unhandled rejection.
+    ops.promiseMarkHandled(promise);
     throw ops.promiseResult(promise);
   }
   const namespace = ops.moduleNamespace(record);
