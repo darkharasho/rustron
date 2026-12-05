@@ -1,11 +1,17 @@
 //! The SpiderMonkey layer: the only module with `unsafe` mozjs code.
 //!
 //! One JS runtime with one global (standard classes, one realm), the op functions JS calls, the
-//! `compileFunction` primitive, and uncaught-exception formatting.
+//! `compileFunction` primitive, the microtask queue and promise bookkeeping ([`jobs`]), and
+//! uncaught-exception formatting.
+//!
+//! The bootstrap script returns an object of hooks (`runMain`, `runTimer`, ...) that the runtime
+//! and the event loop call with [`Engine::call_hook`].
 
 mod convert;
+mod jobs;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
@@ -33,7 +39,8 @@ use mozjs::rust::{
     SIMPLE_GLOBAL_CLASS,
 };
 
-use crate::ops::{OpRegistry, OpState, OpValue};
+use crate::event_loop::{EventLoop, PromiseId};
+use crate::ops::{OpError, OpRegistry, OpState, OpValue};
 use convert::{from_op_value, to_op_value, ConvertError};
 
 /// An exception that escaped to Rust, formatted like Node's `Error: message\n    at ...`.
@@ -44,14 +51,41 @@ pub(crate) struct JsException(pub String);
 struct OpContext {
     registry: OpRegistry,
     state: Rc<RefCell<OpState>>,
+    event_loop: Rc<EventLoop>,
+    roots: Roots,
 }
 
-// Fields drop in order: the global's root and the op context first, then the runtime, then the
-// live count.
+/// The JS objects Rust holds, traced as extra GC roots. Each `Heap` stays at one address (in the
+/// boxed `OpContext`, or boxed itself) as its GC barriers require.
+#[derive(Default)]
+struct Roots {
+    global: Heap<*mut JSObject>,
+    /// What the bootstrap returned: `{ runMain, runTimer, runImmediate }`.
+    hooks: Heap<*mut JSObject>,
+    /// Promises of pending async ops.
+    promises: RefCell<HashMap<PromiseId, Box<Heap<*mut JSObject>>>>,
+    next_promise: Cell<PromiseId>,
+    /// Rejected promises without a handler (so far), oldest first.
+    // Boxed: a `Heap` must not move, and the `Vec` moves its items as it grows.
+    #[allow(clippy::vec_box)]
+    rejected: RefCell<Vec<Box<Heap<*mut JSObject>>>>,
+}
+
+impl Roots {
+    fn add_promise(&self, promise: *mut JSObject) -> PromiseId {
+        let id = self.next_promise.get() + 1;
+        self.next_promise.set(id);
+        self.promises.borrow_mut().insert(id, Heap::boxed(promise));
+        id
+    }
+}
+
+// Fields drop in order: the op context (with the roots) first, then the runtime, then the job
+// queue (the runtime no longer refers to it once destroyed), then the live count.
 pub(crate) struct Engine {
-    global: Box<Heap<*mut JSObject>>,
     ops: Box<OpContext>,
     runtime: JsRuntime,
+    _job_queue: jobs::JobQueue,
     _live: LiveEngine,
 }
 
@@ -102,20 +136,32 @@ extern "C" fn shutdown_at_exit() {
     }
 }
 
-unsafe extern "C" fn trace_global(trc: *mut JSTracer, data: *mut c_void) {
-    (*(data as *const Heap<*mut JSObject>)).trace(trc);
+unsafe extern "C" fn trace_roots(trc: *mut JSTracer, data: *mut c_void) {
+    let roots = &*(data as *const Roots);
+    roots.global.trace(trc);
+    roots.hooks.trace(trc);
+    // Not `borrow()`: GC never runs while these are being changed, and a tracer must not panic.
+    for promise in (*roots.promises.as_ptr()).values() {
+        promise.trace(trc);
+    }
+    for promise in (*roots.rejected.as_ptr()).iter() {
+        promise.trace(trc);
+    }
 }
 
 impl Engine {
     pub(crate) fn new(registry: OpRegistry, state: OpState) -> anyhow::Result<Engine> {
         let mut runtime = JsRuntime::new(engine_handle()?);
-        let global = Heap::boxed(ptr::null_mut());
         let ops = Box::new(OpContext {
             registry,
             state: Rc::new(RefCell::new(state)),
+            event_loop: Rc::new(EventLoop::new()?),
+            roots: Roots::default(),
         });
+        let job_queue;
         unsafe {
             let raw = runtime.cx().raw_cx();
+            job_queue = jobs::JobQueue::install(raw)?;
             let options = RealmOptions::default();
             let obj = JS_NewGlobalObject(
                 raw,
@@ -127,24 +173,22 @@ impl Engine {
             if obj.is_null() {
                 bail!("could not create the JS global object");
             }
-            global.set(obj);
-            if !JS_AddExtraGCRootsTracer(
-                raw,
-                Some(trace_global),
-                &*global as *const _ as *mut c_void,
-            ) {
+            ops.roots.global.set(obj);
+            let roots = &ops.roots as *const Roots as *mut c_void;
+            if !JS_AddExtraGCRootsTracer(raw, Some(trace_roots), roots) {
                 bail!("could not root the JS global object");
             }
             JS_SetContextPrivate(raw, &*ops as *const OpContext as *mut c_void);
+            jobs::track_rejections(raw, roots);
         }
-        // From here on, `Drop` undoes the tracer and the context private.
+        // From here on, `Drop` undoes the tracer, the context private and the tracker.
         let mut engine = Engine {
-            global,
             ops,
             runtime,
+            _job_queue: job_queue,
             _live: LiveEngine::new(),
         };
-        let global = NonNull::new(engine.global.get()).expect("global is set");
+        let global = engine.global();
         let mut realm = AutoRealm::new(engine.runtime.cx(), global);
         if !unsafe { InitRealmStandardClasses(realm.raw_cx()) } {
             bail!("could not initialise the JS standard classes");
@@ -153,17 +197,30 @@ impl Engine {
         Ok(engine)
     }
 
-    /// Evaluates `source`, a function expression `(ops, sources) => runMain`, calls it, then calls
-    /// `runMain(arg)` and returns its result.
-    pub(crate) fn call_bootstrap(
+    fn global(&self) -> NonNull<JSObject> {
+        NonNull::new(self.ops.roots.global.get()).expect("global is set")
+    }
+
+    pub(crate) fn state(&self) -> Rc<RefCell<OpState>> {
+        self.ops.state.clone()
+    }
+
+    pub(crate) fn event_loop(&self) -> Rc<EventLoop> {
+        self.ops.event_loop.clone()
+    }
+
+    /// Evaluates `source`, a function expression `(ops, sources) => hooks`, calls it, and keeps
+    /// the hooks object it returns for [`call_hook`](Self::call_hook).
+    pub(crate) fn bootstrap(
         &mut self,
         source: &str,
         filename: &str,
         sources: &[(&str, &str)],
-        arg: OpValue,
-    ) -> Result<OpValue, JsException> {
-        let global = NonNull::new(self.global.get()).expect("global is set");
-        let registry = &self.ops.registry;
+    ) -> Result<(), JsException> {
+        let global = self.global();
+        let OpContext {
+            registry, roots, ..
+        } = &*self.ops;
         let mut realm = AutoRealm::new(self.runtime.cx(), global);
         let cx: &mut JSContext = &mut realm;
         unsafe {
@@ -193,17 +250,46 @@ impl Engine {
                 return Err(take_exception(cx));
             }
             rooted!(in(raw) let args = mozjs::gc::ValueArray::<2>::new([ObjectValue(ops.get()), sources_val.get()]));
-            rooted!(in(raw) let mut run_main = UndefinedValue());
+            rooted!(in(raw) let mut hooks = UndefinedValue());
             if !JS_CallFunctionValue(
                 raw,
                 global.handle().into(),
                 bootstrap.handle().into(),
                 &(&args).into(),
-                run_main.handle_mut().into(),
+                hooks.handle_mut().into(),
             ) {
                 return Err(take_exception(cx));
             }
+            if !hooks.get().is_object() {
+                return Err(JsException("the bootstrap returned no hooks object".into()));
+            }
+            roots.hooks.set(hooks.get().to_object());
+            Ok(())
+        }
+    }
 
+    /// Calls `hooks[name](arg)` and returns its result.
+    pub(crate) fn call_hook(&mut self, name: &str, arg: OpValue) -> Result<OpValue, JsException> {
+        let global = self.global();
+        let hooks = self.ops.roots.hooks.get();
+        if hooks.is_null() {
+            return Err(JsException(format!("{name}: no bootstrap hooks")));
+        }
+        let mut realm = AutoRealm::new(self.runtime.cx(), global);
+        let cx: &mut JSContext = &mut realm;
+        unsafe {
+            let raw = cx.raw_cx();
+            rooted!(in(raw) let hooks = hooks);
+            rooted!(in(raw) let mut hook = UndefinedValue());
+            let cname = CString::new(name).expect("no NUL in hook names");
+            if !JS_GetProperty(
+                raw,
+                hooks.handle().into(),
+                cname.as_ptr(),
+                hook.handle_mut().into(),
+            ) {
+                return Err(take_exception(cx));
+            }
             rooted!(in(raw) let mut arg_val = UndefinedValue());
             if !from_op_value(cx, &arg, arg_val.handle_mut().into()) {
                 return Err(take_exception(cx));
@@ -212,8 +298,8 @@ impl Engine {
             rooted!(in(raw) let mut result = UndefinedValue());
             if !JS_CallFunctionValue(
                 raw,
-                global.handle().into(),
-                run_main.handle().into(),
+                hooks.handle().into(),
+                hook.handle().into(),
                 &(&args).into(),
                 result.handle_mut().into(),
             ) {
@@ -223,9 +309,49 @@ impl Engine {
                 Ok(value) => Ok(value),
                 Err(ConvertError::Pending) => Err(take_exception(cx)),
                 Err(ConvertError::Unsupported(msg)) => {
-                    Err(JsException(format!("bootstrap result: {msg}")))
+                    Err(JsException(format!("{name} result: {msg}")))
                 }
             }
+        }
+    }
+
+    /// Resolves or rejects the promise of async op `id`.
+    pub(crate) fn settle(
+        &mut self,
+        id: PromiseId,
+        result: Result<OpValue, OpError>,
+    ) -> Result<(), JsException> {
+        let global = self.global();
+        let Some(promise) = self.ops.roots.promises.borrow_mut().remove(&id) else {
+            return Ok(());
+        };
+        let mut realm = AutoRealm::new(self.runtime.cx(), global);
+        unsafe { jobs::settle(&mut realm, &promise, result) }
+    }
+
+    /// The microtask checkpoint after each macrotask: runs every queued job, then fails with the
+    /// first rejection still unhandled (fatal, as in Node's default `--unhandled-rejections=throw`).
+    pub(crate) fn checkpoint(&mut self) -> Result<(), JsException> {
+        let global = self.global();
+        let mut realm = AutoRealm::new(self.runtime.cx(), global);
+        unsafe {
+            jobs::run_microtasks(&mut realm)?;
+            let rejected = std::mem::take(&mut *self.ops.roots.rejected.borrow_mut());
+            match rejected.first() {
+                Some(promise) => Err(jobs::unhandled_rejection(&mut realm, promise)),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    /// A full, non-incremental GC, to check what Rust holds is rooted.
+    pub(crate) fn gc(&mut self) {
+        unsafe {
+            let raw = self.runtime.cx().raw_cx();
+            mozjs::jsapi::JS_GC(raw, mozjs::jsapi::GCReason::API);
         }
     }
 }
@@ -234,11 +360,12 @@ impl Drop for Engine {
     fn drop(&mut self) {
         unsafe {
             let raw = self.runtime.cx().raw_cx();
+            jobs::untrack_rejections(raw);
             JS_SetContextPrivate(raw, ptr::null_mut());
             JS_RemoveExtraGCRootsTracer(
                 raw,
-                Some(trace_global),
-                &*self.global as *const _ as *mut c_void,
+                Some(trace_roots),
+                &self.ops.roots as *const Roots as *mut c_void,
             );
         }
     }
@@ -251,16 +378,21 @@ unsafe fn make_ops_object(cx: &mut JSContext, registry: &OpRegistry) -> *mut JSO
     if obj.get().is_null() {
         return ptr::null_mut();
     }
-    let natives = registry
+    let sync = registry
         .sync_ops()
         .iter()
         .enumerate()
-        .map(|(i, (name, _))| (*name, op_native as NativeFn, Some(i as i32)))
-        .chain(std::iter::once((
-            "compileFunction",
-            compile_function as NativeFn,
-            None,
-        )));
+        .map(|(i, (name, _))| (*name, op_native as NativeFn, Some(i as i32)));
+    let async_ = registry
+        .async_ops()
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| (*name, async_op_native as NativeFn, Some(i as i32)));
+    let natives = sync.chain(async_).chain(std::iter::once((
+        "compileFunction",
+        compile_function as NativeFn,
+        None,
+    )));
     rooted!(in(raw) let mut fun = UndefinedValue());
     for (name, native, slot) in natives {
         let cname = CString::new(name).expect("no NUL in op names");
@@ -309,6 +441,23 @@ unsafe fn guarded(raw: *mut RawJSContext, name: &str, body: impl FnOnce() -> boo
     }
 }
 
+/// An op's arguments as `OpValue`s, or `None` with an exception pending.
+unsafe fn op_args(raw: *mut RawJSContext, name: &str, args: &CallArgs) -> Option<Vec<OpValue>> {
+    let mut cx = JSContext::from_ptr(NonNull::new(raw).unwrap());
+    let mut values = Vec::with_capacity(args.argc_ as usize);
+    for i in 0..args.argc_ {
+        match to_op_value(&mut cx, args.get(i)) {
+            Ok(v) => values.push(v),
+            Err(ConvertError::Pending) => return None,
+            Err(ConvertError::Unsupported(msg)) => {
+                report(raw, &format!("ops.{name}: argument {i}: {msg}"));
+                return None;
+            }
+        }
+    }
+    Some(values)
+}
+
 /// The native behind every sync op; reserved slot 0 holds the op's index in the registry.
 unsafe extern "C" fn op_native(raw: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
     let args = CallArgs::from_vp(vp, argc);
@@ -316,18 +465,10 @@ unsafe extern "C" fn op_native(raw: *mut RawJSContext, argc: u32, vp: *mut Value
     let ctx = &*(JS_GetContextPrivate(raw) as *const OpContext);
     let (name, op) = ctx.registry.sync_ops()[index];
     guarded(raw, name, || {
+        let Some(values) = op_args(raw, name, &args) else {
+            return false;
+        };
         let mut cx = JSContext::from_ptr(NonNull::new(raw).unwrap());
-        let mut values = Vec::with_capacity(argc as usize);
-        for i in 0..argc {
-            match to_op_value(&mut cx, args.get(i)) {
-                Ok(v) => values.push(v),
-                Err(ConvertError::Pending) => return false,
-                Err(ConvertError::Unsupported(msg)) => {
-                    report(raw, &format!("ops.{name}: argument {i}: {msg}"));
-                    return false;
-                }
-            }
-        }
         let result = op(&mut ctx.state.borrow_mut(), values);
         match result {
             Ok(value) => from_op_value(&mut cx, &value, args.rval()),
@@ -343,6 +484,30 @@ unsafe extern "C" fn op_native(raw: *mut RawJSContext, argc: u32, vp: *mut Value
                 false
             }
         }
+    })
+}
+
+/// The native behind every async op: returns a new promise and spawns the op's future, whose
+/// result the event loop settles the promise with. Slot 0 holds the op's index.
+unsafe extern "C" fn async_op_native(raw: *mut RawJSContext, argc: u32, vp: *mut Value) -> bool {
+    let args = CallArgs::from_vp(vp, argc);
+    let index = (*GetFunctionNativeReserved(args.callee(), 0)).to_int32() as usize;
+    let ctx = &*(JS_GetContextPrivate(raw) as *const OpContext);
+    let (name, op) = ctx.registry.async_ops()[index];
+    guarded(raw, name, || {
+        let Some(values) = op_args(raw, name, &args) else {
+            return false;
+        };
+        let promise = jobs::new_promise(raw);
+        if promise.is_null() {
+            return false;
+        }
+        rooted!(in(raw) let promise = promise);
+        let id = ctx.roots.add_promise(promise.get());
+        let state = ctx.state.clone();
+        ctx.event_loop.spawn(id, name, move || op(state, values));
+        args.rval().set(ObjectValue(promise.get()));
+        true
     })
 }
 
@@ -420,11 +585,16 @@ unsafe fn take_exception(cx: &mut JSContext) -> JsException {
         return JsException("uncaught exception (uncatchable, such as out of memory)".into());
     }
     JS_ClearPendingException(raw);
+    format_thrown(cx, exception.handle().into())
+}
 
-    let mut text = string_of(cx, exception.handle().into())
+/// A thrown value (rooted) formatted as [`take_exception`] describes.
+unsafe fn format_thrown(cx: &mut JSContext, value: mozjs::jsapi::HandleValue) -> JsException {
+    let raw = cx.raw_cx();
+    let mut text = string_of(cx, value)
         .unwrap_or_else(|| "[exception could not be converted to a string]".to_owned());
-    if exception.get().is_object() {
-        rooted!(in(raw) let obj = exception.get().to_object());
+    if (*value.ptr).is_object() {
+        rooted!(in(raw) let obj = (*value.ptr).to_object());
         if text.starts_with("SyntaxError") {
             if let (Some(OpValue::String(file)), Some(OpValue::Number(line))) = (
                 property(cx, obj.get(), c"fileName"),

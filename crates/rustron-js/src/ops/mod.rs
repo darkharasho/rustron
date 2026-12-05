@@ -4,13 +4,22 @@
 //! engine converts the arguments, runs the op and converts the result back, or throws the
 //! [`OpError`] as a plain `{ code, errno, syscall, path, dest, message }` object that
 //! `internal/errors.js` turns into a Node-style error.
+//!
+//! An async op returns a future instead. JS gets a Promise, which the event loop settles with
+//! the result, or rejects with the same plain error object, once the future completes. Futures
+//! run on the event loop's current-thread Tokio runtime, so they can use Tokio's I/O and timers.
 
 mod errno;
 mod stdio;
+pub(crate) mod timers;
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::rc::Rc;
 
 use crate::RuntimeOptions;
 
@@ -123,38 +132,143 @@ impl ResourceTable {
     }
 }
 
+/// A liveness handle: something that keeps the process alive while it is ref'd, such as a timer,
+/// a listening server or a running child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HandleId(pub u32);
+
+/// The live handles and whether each is ref'd. The process exits when no handle is ref'd and no
+/// async op is pending.
+#[derive(Default)]
+pub(crate) struct Handles {
+    next_id: u32,
+    refed: HashMap<u32, bool>,
+    refed_count: usize,
+}
+
+impl Handles {
+    pub(crate) fn any_refed(&self) -> bool {
+        self.refed_count > 0
+    }
+
+    pub(crate) fn is_live(&self, id: HandleId) -> bool {
+        self.refed.contains_key(&id.0)
+    }
+
+    /// Sets whether `id` is ref'd, adding it under that id if it was released.
+    pub(crate) fn set(&mut self, id: HandleId, refed: bool) {
+        let old = self.refed.insert(id.0, refed);
+        if old == Some(true) {
+            self.refed_count -= 1;
+        }
+        if refed {
+            self.refed_count += 1;
+        }
+    }
+}
+
 /// What every op can reach.
 pub struct OpState {
     pub resources: ResourceTable,
     pub options: RuntimeOptions,
+    pub(crate) handles: Handles,
+    pub(crate) timers: timers::Timers,
+}
+
+impl OpState {
+    pub fn new(options: RuntimeOptions) -> OpState {
+        OpState {
+            resources: ResourceTable::default(),
+            options,
+            handles: Handles::default(),
+            timers: timers::Timers::default(),
+        }
+    }
+
+    /// A new ref'd handle. Ids start at 1 and are never reused.
+    pub fn ref_handle(&mut self) -> HandleId {
+        self.handles.next_id += 1;
+        let id = HandleId(self.handles.next_id);
+        self.handles.set(id, true);
+        id
+    }
+
+    /// Lets the process exit while `id` is alive. No effect on a released handle.
+    pub fn unref_handle(&mut self, id: HandleId) {
+        if self.handles.is_live(id) {
+            self.handles.set(id, false);
+        }
+    }
+
+    /// Undoes [`unref_handle`](Self::unref_handle). No effect on a released handle.
+    pub fn reref_handle(&mut self, id: HandleId) {
+        if self.handles.is_live(id) {
+            self.handles.set(id, true);
+        }
+    }
+
+    /// Whether `id` is alive and ref'd.
+    pub fn has_ref(&self, id: HandleId) -> bool {
+        self.handles.refed.get(&id.0) == Some(&true)
+    }
+
+    /// Ends `id` (its resource was closed).
+    pub fn release(&mut self, id: HandleId) {
+        if self.handles.refed.remove(&id.0) == Some(true) {
+            self.handles.refed_count -= 1;
+        }
+    }
 }
 
 pub type SyncOp = fn(&mut OpState, Vec<OpValue>) -> Result<OpValue, OpError>;
+
+/// `futures::future::LocalBoxFuture`: a boxed future that need not be `Send`.
+pub type LocalBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// An async op. It gets the shared state, so it must not hold a borrow of it across an `.await`.
+pub type AsyncOp =
+    fn(Rc<RefCell<OpState>>, Vec<OpValue>) -> LocalBoxFuture<'static, Result<OpValue, OpError>>;
 
 /// The ops JS sees as `ops.<name>`.
 #[derive(Default)]
 pub struct OpRegistry {
     sync: Vec<(&'static str, SyncOp)>,
+    async_: Vec<(&'static str, AsyncOp)>,
 }
 
 impl OpRegistry {
     /// Registers a sync op. Panics if `name` is already taken.
     pub fn sync(&mut self, name: &'static str, f: SyncOp) {
-        assert!(
-            !self.sync.iter().any(|(n, _)| *n == name),
-            "op {name} registered twice"
-        );
+        self.check_free(name);
         self.sync.push((name, f));
+    }
+
+    /// Registers an async op: `ops.<name>(...)` returns a Promise. Panics if `name` is already
+    /// taken.
+    pub fn async_op(&mut self, name: &'static str, f: AsyncOp) {
+        self.check_free(name);
+        self.async_.push((name, f));
+    }
+
+    fn check_free(&self, name: &str) {
+        let taken = self.sync.iter().any(|(n, _)| *n == name)
+            || self.async_.iter().any(|(n, _)| *n == name);
+        assert!(!taken, "op {name} registered twice");
     }
 
     pub(crate) fn sync_ops(&self) -> &[(&'static str, SyncOp)] {
         &self.sync
     }
 
+    pub(crate) fn async_ops(&self) -> &[(&'static str, AsyncOp)] {
+        &self.async_
+    }
+
     /// Every built-in op.
     pub(crate) fn builtin() -> OpRegistry {
         let mut registry = OpRegistry::default();
         stdio::register(&mut registry);
+        timers::register(&mut registry);
         registry
     }
 }
@@ -208,6 +322,49 @@ mod tests {
         assert_eq!(op.code.as_deref(), Some("EACCES"));
         assert_eq!(op.errno, Some(-libc::EACCES));
         assert_eq!(op.message, "permission denied");
+    }
+
+    #[test]
+    fn handles_count_refs() {
+        let options = RuntimeOptions {
+            argv: vec![],
+            exec_path: "x".into(),
+            cwd: ".".into(),
+        };
+        let mut state = OpState::new(options);
+        assert!(!state.handles.any_refed());
+        let a = state.ref_handle();
+        let b = state.ref_handle();
+        assert_ne!(a, b);
+        state.unref_handle(a);
+        state.unref_handle(a);
+        assert!(!state.has_ref(a));
+        assert!(state.handles.any_refed(), "b is still ref'd");
+        state.release(b);
+        assert!(!state.handles.any_refed());
+        state.reref_handle(a);
+        assert!(state.has_ref(a));
+        state.release(a);
+        state.reref_handle(a);
+        assert!(!state.has_ref(a), "a released handle stays released");
+        assert!(!state.handles.any_refed());
+    }
+
+    #[test]
+    #[should_panic(expected = "registered twice")]
+    fn sync_and_async_names_share_one_namespace() {
+        fn sync(_: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
+            Ok(OpValue::Undefined)
+        }
+        fn async_(
+            _: Rc<RefCell<OpState>>,
+            _: Vec<OpValue>,
+        ) -> LocalBoxFuture<'static, Result<OpValue, OpError>> {
+            Box::pin(async { Ok(OpValue::Undefined) })
+        }
+        let mut registry = OpRegistry::default();
+        registry.sync("x", sync);
+        registry.async_op("x", async_);
     }
 
     #[test]

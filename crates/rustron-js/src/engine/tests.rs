@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::ops::{OpError, ResourceTable};
+use crate::ops::OpError;
 use crate::RuntimeOptions;
 
 fn echo(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
@@ -27,6 +27,7 @@ fn count(state: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
     Ok(OpValue::Number(id.into()))
 }
 
+/// Runs `bootstrap`, a `(ops, sources) => (arg) => result` expression, as the `main` hook.
 fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsException> {
     let mut registry = OpRegistry::default();
     registry.sync("echo", echo);
@@ -38,12 +39,10 @@ fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsException> {
         exec_path: "x".into(),
         cwd: ".".into(),
     };
-    let state = OpState {
-        resources: ResourceTable::default(),
-        options,
-    };
-    let mut engine = Engine::new(registry, state).unwrap();
-    engine.call_bootstrap(bootstrap, "test-bootstrap", crate::JS_SOURCES, arg)
+    let mut engine = Engine::new(registry, OpState::new(options)).unwrap();
+    let source = format!("(ops, sources) => ({{ main: ({bootstrap})(ops, sources) }})");
+    engine.bootstrap(&source, "test-bootstrap", crate::JS_SOURCES)?;
+    engine.call_hook("main", arg)
 }
 
 fn s(v: &str) -> OpValue {

@@ -7,13 +7,16 @@
 #![allow(clippy::result_large_err)]
 
 mod engine;
+mod event_loop;
 pub mod ops;
 
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::bail;
 
-pub use ops::{OpError, OpRegistry, OpState, OpValue, ResourceTable, SyncOp};
+pub use ops::{
+    AsyncOp, HandleId, LocalBoxFuture, OpError, OpRegistry, OpState, OpValue, ResourceTable, SyncOp,
+};
 
 include!(concat!(env!("OUT_DIR"), "/js_sources.rs"));
 
@@ -40,16 +43,14 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(options: RuntimeOptions) -> anyhow::Result<Runtime> {
         let cwd = options.cwd.clone();
-        let state = OpState {
-            resources: ResourceTable::default(),
-            options,
-        };
+        let state = OpState::new(options);
         let engine = engine::Engine::new(OpRegistry::builtin(), state)?;
         Ok(Runtime { engine, cwd })
     }
 
-    /// Runs the main script and returns the process exit code. An uncaught exception is printed
-    /// to stderr and gives exit code 1, as in Node.
+    /// Runs the main script, then the event loop until nothing keeps it alive, and returns the
+    /// process exit code. An uncaught exception or unhandled rejection is printed to stderr and
+    /// gives exit code 1, as in Node.
     pub fn run_main(&mut self, entry: MainEntry) -> anyhow::Result<i32> {
         let (kind, filename, source) = match entry {
             MainEntry::File(path) => {
@@ -75,11 +76,15 @@ impl Runtime {
             ("filename".into(), OpValue::String(filename)),
             ("source".into(), OpValue::String(source)),
         ]);
-        let bootstrap = source_of(BOOTSTRAP);
-        match self
-            .engine
-            .call_bootstrap(bootstrap, "node:internal/bootstrap", JS_SOURCES, entry)
-        {
+        let engine = &mut self.engine;
+        let run = || -> Result<OpValue, engine::JsException> {
+            engine.bootstrap(source_of(BOOTSTRAP), "node:internal/bootstrap", JS_SOURCES)?;
+            let code = engine.call_hook("runMain", entry)?;
+            engine.checkpoint()?;
+            event_loop::run(engine)?;
+            Ok(code)
+        };
+        match run() {
             Ok(OpValue::Number(code)) => Ok(code as i32),
             Ok(other) => bail!("runMain returned {other:?}, not an exit code"),
             Err(exception) => {

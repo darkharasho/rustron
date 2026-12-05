@@ -14,3 +14,4 @@ anyhow = "1"
 libc = "0.2"
 # Exactly the version Servo 75d20deef pins, so the host links one SpiderMonkey.
 mozjs = "=0.26.14"
+tokio = { version = "1.54", features = ["rt", "time", "sync"] }

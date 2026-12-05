@@ -12,11 +12,16 @@
 //!
 //! One `#[test]` per area directory: `cargo test -p rustron-js --test js_suite <area>`.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const RUSTRON_NODE: &str = env!("CARGO_BIN_EXE_rustron-node");
+/// How long one test file may run.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The Node version whose behaviour is the reference.
 const NODE_VERSION: &str = "v24.22.3";
 
@@ -35,6 +40,7 @@ macro_rules! js_areas {
 
 js_areas! {
     basic,
+    loop_ => "loop",
 }
 
 #[derive(Debug, Default)]
@@ -112,12 +118,43 @@ fn reference_node() -> Option<&'static str> {
     }
 }
 
-fn run(program: &str, file: &Path) -> Output {
-    Command::new(program)
+/// Runs `program file`. A run that outlives `TIMEOUT` (an event loop that never empties) is
+/// killed and returns `None`.
+fn run(program: &str, file: &Path) -> Option<Output> {
+    let mut child = Command::new(program)
         .arg(file)
         .current_dir(file.parent().unwrap())
-        .output()
-        .unwrap_or_else(|e| panic!("running {program}: {e}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("running {program}: {e}"));
+    let pipe = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            r.read_to_end(&mut buf).map(|_| buf).unwrap_or_default()
+        })
+    };
+    let stdout = pipe(Box::new(child.stdout.take().unwrap()));
+    let stderr = pipe(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+    Some(Output {
+        status: status?,
+        stdout,
+        stderr,
+    })
 }
 
 fn check(
@@ -127,10 +164,13 @@ fn check(
     expected: &str,
     failures: &mut Vec<String>,
 ) {
-    let out = run(program, file);
+    let name = format!("{} under {program}", file.display());
+    let Some(out) = run(program, file) else {
+        failures.push(format!("{name}: still running after {TIMEOUT:?}, killed"));
+        return;
+    };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let name = format!("{} under {program}", file.display());
     let mut problems = Vec::new();
     if stdout != expected {
         problems.push(format!(

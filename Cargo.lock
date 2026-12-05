@@ -5156,6 +5156,7 @@ dependencies = [
  "anyhow",
  "libc",
  "mozjs",
+ "tokio",
 ]
 
 [[package]]
