@@ -1,4 +1,4 @@
-mkdir recursive: <tmp>/a
+mkdir recursive: true <tmp>/a
 mkdir recursive again: undefined
 mkdir plain: undefined
 withFileTypes: b:true:false d:true:false z.txt:false:true
@@ -15,10 +15,10 @@ cpSync content: x
 cpSync filter: b b/c b/c/x.txt d z.txt
 rm recursive: false
 cb readdir: null b d z.txt
-cb mkdir: null <tmp>/cb
+cb mkdir: null true <tmp>/cb
 cb cp: null b d z.txt
 cb rm: null false
-promise mkdir: <tmp>/pr
+promise mkdir: true <tmp>/pr
 promise readdir: b:true d:true z.txt:false
 promise cp: b b/c b/c/x.txt b/y.txt d
 promise rm: undefined false

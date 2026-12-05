@@ -18,12 +18,12 @@
 //! - Metadata: `fsStat(path)`, `fsLstat(path)` -> the 14 numbers of a `Stats`, in Node's field
 //!   order; `fsAccess(path, mode)`, `fsChmod(path, mode)`, `fsUtimes(path, atime, mtime)`
 //!   (seconds).
-//! - Directories: `fsMkdir(path, recursive, mode)` -> the first directory made (recursive) or
-//!   undefined, `fsMkdtemp(prefix)`, `fsReaddir(path, withFileTypes, recursive,
+//! - Directories: `fsMkdir(path, recursive, mode, errorPath?)` -> the first directory made
+//!   (recursive) or undefined, `fsMkdtemp(prefix)`, `fsReaddir(path, withFileTypes, recursive,
 //!   followLinks)` -> `[[dir, name, type], ...]` (`dir` relative to `path`, `''` at the top;
 //!   `type` a `UV_DIRENT_*`; `followLinks`: recursive listing also descends into links to
 //!   directories, which names always do), `fsRmdir(path)`, `fsRm(path, recursive, force, maxRetries, retryDelay)`.
-//! - Names: `fsRename(from, to)`, `fsCopyFile(src, dest, mode)`, `fsRealpath(path, jsStyle)`,
+//! - Names: `fsRename(from, to)`, `fsCopyFile(src, dest, mode)`, `fsRealpath(path)`,
 //!   `fsSymlink(target, path, type)`, `fsReadlink(path)`, `fsUnlink(path)`, `fsLink(from, to)`,
 //!   `fsTruncate(path, len)`.
 //! - `fsConstants()`: the platform's `fs.constants`.
@@ -730,9 +730,13 @@ fn mkdir(args: &mut Args) -> Result<OpValue, OpError> {
     let path = args.path()?;
     let recursive = args.bool();
     let mode = args.int()?;
+    // The path errors name, when it is not `path` (on Windows `path` is namespaced).
+    let error_path = args.string().map_or_else(|| path.clone(), PathBuf::from);
     let builder = dir_builder(mode);
     if !recursive {
-        builder.create(&path).map_err(|e| sys(e, "mkdir", &path))?;
+        builder
+            .create(&path)
+            .map_err(|e| sys(e, "mkdir", &error_path))?;
         return Ok(OpValue::Undefined);
     }
     // The missing directories, deepest first, found by walking up the path as written (as Node
@@ -748,7 +752,7 @@ fn mkdir(args: &mut Args) -> Result<OpValue, OpError> {
                 } else {
                     io::ErrorKind::NotADirectory
                 };
-                return Err(sys(kind.into(), "mkdir", &path));
+                return Err(sys(kind.into(), "mkdir", &error_path));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 missing.push(current);
@@ -757,7 +761,7 @@ fn mkdir(args: &mut Args) -> Result<OpValue, OpError> {
                     _ => break,
                 }
             }
-            Err(e) => return Err(sys(e, "mkdir", &path)),
+            Err(e) => return Err(sys(e, "mkdir", &error_path)),
         }
     }
     let mut first = None;
@@ -767,7 +771,7 @@ fn mkdir(args: &mut Args) -> Result<OpValue, OpError> {
                 first.get_or_insert(dir);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
-            Err(e) => return Err(sys(e, "mkdir", &path)),
+            Err(e) => return Err(sys(e, "mkdir", &error_path)),
         }
     }
     Ok(first.map_or(OpValue::Undefined, path_value))
@@ -987,26 +991,12 @@ pub(super) fn without_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
-/// `realpath(path, jsStyle)`. With `jsStyle` (fs.realpathSync and fs.realpath, which Node
-/// implements with lstat calls), `path` is absolute and a failure is reported as the lstat of the
-/// first part of it that fails; otherwise as Node's native `realpath`.
+/// `realpath(path)`: the OS's canonical path (realpath.native and fs.promises.realpath; the other
+/// forms are Node's JS walk in internal/fs/utils.js).
 fn realpath(args: &mut Args) -> Result<OpValue, OpError> {
     let path = args.path()?;
-    let js_style = args.bool();
-    match fs::canonicalize(&path) {
-        Ok(real) => Ok(path_value(&without_verbatim_prefix(&real))),
-        Err(e) if js_style => {
-            let mut prefix = PathBuf::new();
-            for part in path.components() {
-                prefix.push(part);
-                if let Err(e) = fs::symlink_metadata(&prefix) {
-                    return Err(sys(e, "lstat", &prefix));
-                }
-            }
-            Err(sys(e, "lstat", &path))
-        }
-        Err(e) => Err(sys(e, "realpath", &path)),
-    }
+    let real = fs::canonicalize(&path).map_err(|e| sys(e, "realpath", &path))?;
+    Ok(path_value(&without_verbatim_prefix(&real)))
 }
 
 fn symlink(args: &mut Args) -> Result<OpValue, OpError> {
@@ -1432,6 +1422,33 @@ mod tests {
         assert_eq!(
             (err.code.as_deref(), err.syscall.as_deref()),
             (Some("EEXIST"), Some("mkdir"))
+        );
+        let err = call(
+            mkdir,
+            vec![
+                s(deep.to_str().unwrap()),
+                OpValue::Bool(true),
+                OpValue::Number(0o777 as f64),
+                s("shown"),
+            ],
+        );
+        assert_eq!(err, Ok(OpValue::Undefined), "an existing dir is fine");
+        let file = root.join("file");
+        fs::write(&file, "").unwrap();
+        let err = call(
+            mkdir,
+            vec![
+                s(file.to_str().unwrap()),
+                OpValue::Bool(true),
+                OpValue::Number(0o777 as f64),
+                s("shown"),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            (err.code.as_deref(), err.path.as_deref()),
+            (Some("EEXIST"), Some("shown")),
+            "errors name errorPath"
         );
         fs::remove_dir_all(&root).unwrap();
     }

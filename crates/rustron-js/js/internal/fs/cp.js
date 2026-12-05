@@ -24,12 +24,14 @@
 // (itself a modified version of fs-extra's copy) and the option checks of
 // lib/internal/fs/utils.js. Changes: one algorithm serves both forms. It is a generator that
 // yields each file system call it needs as `[name, ...args]` and is resumed with the result (or
-// has the error thrown in); runSync makes the calls in turn, runAsync awaits them. The native
+// has the error thrown in); runSync makes the calls in turn, runAsync awaits them (the
+// drivers are in internal/fs/utils.js, which realpath also uses). The native
 // fast paths of Node's cpSync are not used; filter and every option work the same in both forms.
 
 const { codes, systemError } = require('internal/errors');
 const { validateBoolean, validateFunction, validateInteger, validateObject } = require('internal/validators');
 const { isPromise } = require('node/util_types');
+const { driveSync, driveAsync } = require('internal/fs/utils');
 
 const { ERR_INCOMPATIBLE_OPTION_PAIR, ERR_INVALID_RETURN_VALUE } = codes;
 
@@ -356,44 +358,15 @@ function* onLink(destStat, src, dest, opts, path) {
 
 // --- Drivers -----------------------------------------------------------------------------------
 
-// Runs `gen` with `fns[name](...args)` called synchronously. A filter returning a promise is an
-// error here, as in Node.
+// cpSync's calls, made in turn (internal/fs/utils.js driveSync). A filter returning a promise is
+// an error here, as in Node.
 function runSync(gen, fns) {
-  let step = gen.next();
-  while (!step.done) {
-    const [name, ...args] = step.value;
-    let result;
-    let error;
-    let failed = false;
-    try {
-      result = fns[name](...args);
-      if (name === 'filter' && isPromise(result)) throw new ERR_INVALID_RETURN_VALUE('boolean', 'filter', result);
-    } catch (err) {
-      failed = true;
-      error = err;
-    }
-    step = failed ? gen.throw(error) : gen.next(result);
-  }
-  return step.value;
+  return driveSync(gen, fns, (name, result) => {
+    if (name === 'filter' && isPromise(result)) throw new ERR_INVALID_RETURN_VALUE('boolean', 'filter', result);
+  });
 }
 
-// Runs `gen` awaiting `fns[name](...args)`.
-async function runAsync(gen, fns) {
-  let step = gen.next();
-  while (!step.done) {
-    const [name, ...args] = step.value;
-    let result;
-    let error;
-    let failed = false;
-    try {
-      result = await fns[name](...args);
-    } catch (err) {
-      failed = true;
-      error = err;
-    }
-    step = failed ? gen.throw(error) : gen.next(result);
-  }
-  return step.value;
-}
+// cp's calls, each awaited.
+const runAsync = driveAsync;
 
 module.exports = { cpFn, validateCpOptions, runSync, runAsync };

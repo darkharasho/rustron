@@ -10,8 +10,14 @@ const { makeTmp, scrub } = require('./_tmp');
 const dir = makeTmp('dirs');
 const p = (...parts) => path.join(dir, ...parts);
 const show = (value) => scrub(value, dir);
+// mkdir's recursive result: on Windows Node returns the first directory made as a namespaced
+// path (\\?\C:\...), so check the raw value against that and show it without the prefix.
+const first = (value, expected) => {
+  const want = process.platform === 'win32' ? path.toNamespacedPath(expected) : expected;
+  return `${value === want} ${show(value.replace(/^\\\\\?\\/, ''))}`;
+};
 
-console.log('mkdir recursive:', show(fs.mkdirSync(p('a', 'b', 'c'), { recursive: true })));
+console.log('mkdir recursive:', first(fs.mkdirSync(p('a', 'b', 'c'), { recursive: true }), p('a')));
 console.log('mkdir recursive again:', fs.mkdirSync(p('a', 'b', 'c'), { recursive: true }));
 console.log('mkdir plain:', fs.mkdirSync(p('a', 'd')));
 fs.writeFileSync(p('a', 'z.txt'), 'z');
@@ -52,8 +58,8 @@ console.log('rm recursive:', fs.existsSync(p('copy')));
 
 fs.readdir(p('a'), (err, names) => {
   console.log('cb readdir:', err, names.sort().join(' '));
-  fs.mkdir(p('cb', 'deep'), { recursive: true }, (err, first) => {
-    console.log('cb mkdir:', err, show(first));
+  fs.mkdir(p('cb', 'deep'), { recursive: true }, (err, made) => {
+    console.log('cb mkdir:', err, first(made, p('cb')));
     fs.cp(p('a'), p('cb', 'copy'), { recursive: true }, (err) => {
       console.log('cb cp:', err, fs.readdirSync(p('cb', 'copy')).sort().join(' '));
       fs.rm(p('cb'), { recursive: true }, (err) => {
@@ -65,7 +71,7 @@ fs.readdir(p('a'), (err, names) => {
 });
 
 async function promises() {
-  console.log('promise mkdir:', show(await fsp.mkdir(p('pr', 'deep'), { recursive: true })));
+  console.log('promise mkdir:', first(await fsp.mkdir(p('pr', 'deep'), { recursive: true }), p('pr')));
   const entries = await fsp.readdir(p('a'), { withFileTypes: true });
   console.log('promise readdir:', entries.map((d) => `${d.name}:${d.isDirectory()}`).sort().join(' '));
   await fsp.cp(p('a'), p('pr', 'copy'), { recursive: true, filter: async (src) => !src.endsWith('z.txt') });

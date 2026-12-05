@@ -8,7 +8,7 @@ import strict from 'assert/strict';
 import url, { fileURLToPath, pathToFileURL } from 'url';
 import querystring from 'querystring';
 
-console.log(join('a', 'b'), path.posix === posix, typeof win32.join, typeof EventEmitter, typeof once, typeof EventEmitterAsyncResource);
+console.log(join('a', 'b').split(path.sep).join('/'), join === path.join, path.posix === posix, typeof win32.join, typeof EventEmitter, typeof once, typeof EventEmitterAsyncResource);
 console.log(inspect({ a: [1] }), typeof promisify, util.types.isDate === isDate, isDate(new Date()));
 console.log(typeof assert, typeof strictEqual, strict === assert.strict);
 console.log(fileURLToPath(import.meta.url).endsWith('esm-imports.mjs'), pathToFileURL('/x y').href.startsWith('file:///'), typeof url.parse);

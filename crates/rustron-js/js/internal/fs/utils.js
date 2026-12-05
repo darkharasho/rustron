@@ -613,7 +613,12 @@ const calls = {
     arity: 2,
     prepare: (path, options) => {
       const { recursive, mode } = mkdirOptions(options);
-      return { args: [getValidatedPath(path), recursive, mode] };
+      path = getValidatedPath(path);
+      // Node on Windows makes the directories through the namespaced path (\\?\C:\...), so a
+      // recursive mkdir returns the first one made in that form; errors name the plain absolute
+      // path.
+      if (isWindows) return { args: [lazy.path.toNamespacedPath(path), recursive, mode, lazy.path.resolve(path)] };
+      return { args: [path, recursive, mode] };
     },
   },
   mkdtemp: {
@@ -648,21 +653,21 @@ const calls = {
       return { args: [getValidatedPath(path, 'oldPath')], finish: (name) => encodeName(name, encoding) };
     },
   },
-  // fs.realpath and realpathSync are Node's JavaScript ones, which report failures as lstat.
+  // fs.realpath and realpathSync are Node's JavaScript walk (realpathWalk below), not an op.
   realpath: {
-    op: 'fsRealpath',
     arity: 2,
     prepare: (path, options) => {
       const { encoding } = getOptions(options);
-      return { args: [lazy.path.resolve(getValidatedPath(path)), true], finish: (name) => encodeName(name, encoding) };
+      return { walk: realpathWalk(getValidatedPath(path)), finish: (name) => encodeName(name, encoding) };
     },
   },
+  // realpath.native and fs.promises.realpath: the OS's realpath.
   realpathNative: {
     op: 'fsRealpath',
     arity: 2,
     prepare: (path, options) => {
       const { encoding } = getOptions(options);
-      return { args: [getValidatedPath(path), false], finish: (name) => encodeName(name, encoding) };
+      return { args: [getValidatedPath(path)], finish: (name) => encodeName(name, encoding) };
     },
   },
   rename: {
@@ -718,7 +723,7 @@ const calls = {
 function runSync(spec, args) {
   const prepared = spec.prepare(...args);
   checkAborted(prepared.signal);
-  const result = call(prepared.op ?? spec.op, ...prepared.args);
+  const result = prepared.walk ? driveSync(prepared.walk, walkCalls) : call(prepared.op ?? spec.op, ...prepared.args);
   return prepared.finish ? prepared.finish(result) : result;
 }
 
@@ -726,8 +731,158 @@ function runSync(spec, args) {
 function runAsync(spec, args) {
   const prepared = spec.prepare(...args);
   if (prepared.signal?.aborted) return Promise.reject(abortError(prepared.signal));
-  const promise = callAsync(prepared.op ?? spec.op, ...prepared.args);
+  const promise = prepared.walk ? driveAsync(prepared.walk, walkCallsAsync) : callAsync(prepared.op ?? spec.op, ...prepared.args);
   return prepared.finish ? promise.then(prepared.finish) : promise;
+}
+
+// --- Generators of fs calls --------------------------------------------------------------------
+//
+// cp and realpath are written once for the sync and async forms: a generator yields each call
+// it needs as `[name, ...args]` and is resumed with the result, or has the error thrown in.
+
+// Runs `gen` with `fns[name](...args)` called in turn; `check(name, result)` may throw.
+function driveSync(gen, fns, check) {
+  let step = gen.next();
+  while (!step.done) {
+    const [name, ...args] = step.value;
+    let result;
+    let error;
+    let failed = false;
+    try {
+      result = fns[name](...args);
+      check?.(name, result);
+    } catch (err) {
+      failed = true;
+      error = err;
+    }
+    step = failed ? gen.throw(error) : gen.next(result);
+  }
+  return step.value;
+}
+
+// Runs `gen` awaiting `fns[name](...args)`.
+async function driveAsync(gen, fns) {
+  let step = gen.next();
+  while (!step.done) {
+    const [name, ...args] = step.value;
+    let result;
+    let error;
+    let failed = false;
+    try {
+      result = await fns[name](...args);
+    } catch (err) {
+      failed = true;
+      error = err;
+    }
+    step = failed ? gen.throw(error) : gen.next(result);
+  }
+  return step.value;
+}
+
+// The calls realpathWalk makes: raw stats arrays and link targets.
+const walkCalls = {
+  lstat: (path) => call('fsLstat', path),
+  stat: (path) => call('fsStat', path),
+  readlink: (path) => call('fsReadlink', path),
+};
+const walkCallsAsync = {
+  lstat: (path) => callAsync('fsLstat', path),
+  stat: (path) => callAsync('fsStat', path),
+  readlink: (path) => callAsync('fsReadlink', path),
+};
+
+// Adapted from Node v24.22.3 lib/fs.js realpathSync (and its splitRoot, nextPart and
+// getRealpathRootLstatPath). It walks the resolved path part by part with lstat, replacing each
+// link with its target, so parts keep the spelling they were given (on Windows an 8.3 short
+// name or a lower-case drive letter stays as it is, unlike the OS's realpath). Failures are
+// lstat's. Changes: a generator over raw stats arrays; no realpath cache or permission check.
+const splitRootRe = /^(?:[a-zA-Z]:|[\\/]{2}[^\\/]+[\\/][^\\/]+)?[\\/]*/;
+const namespacedDriveRootRe = /^\\\\\?\\([a-zA-Z]:\\)$/;
+
+function splitRoot(str) {
+  if (isWindows) return splitRootRe.exec(str)[0];
+  let i = 0;
+  while (i < str.length && str[i] === '/') i++;
+  return str.slice(0, i);
+}
+
+function nextPart(p, i) {
+  if (!isWindows) return p.indexOf('/', i);
+  for (; i < p.length; ++i) {
+    if (p[i] === '\\' || p[i] === '/') return i;
+  }
+  return -1;
+}
+
+function rootLstatPath(path) {
+  const match = namespacedDriveRootRe.exec(path);
+  return match === null ? path : match[1];
+}
+
+function* realpathWalk(p) {
+  p = lazy.path.resolve(p);
+  const seenLinks = new Map();
+  const knownHard = new Set();
+  // Whether the last link resolved pointed at a pipe or socket, where the walk stops.
+  let reachedPipeOrSocket = false;
+  // The partial path so far with a trailing slash if any, the same without it (except at a root),
+  // and the previous round's.
+  let current;
+  let base;
+  let previous;
+  current = base = splitRoot(p);
+  let pos = current.length;
+  // On Windows, check that the root exists.
+  if (isWindows) {
+    yield ['lstat', rootLstatPath(base)];
+    knownHard.add(base);
+  }
+  while (pos < p.length) {
+    const result = nextPart(p, pos);
+    previous = current;
+    if (result === -1) {
+      const last = p.slice(pos);
+      current += last;
+      base = previous + last;
+      pos = p.length;
+    } else {
+      current += p.slice(pos, result + 1);
+      base = previous + p.slice(pos, result);
+      pos = result + 1;
+    }
+    if (knownHard.has(base)) {
+      if (reachedPipeOrSocket) break;
+      continue;
+    }
+    const stats = yield ['lstat', base];
+    if ((stats[1] & S_IFMT) !== S_IFLNK) {
+      knownHard.add(base);
+      continue;
+    }
+    // dev/ino are not unique on Windows, so links are not remembered there.
+    let linkTarget = null;
+    let id;
+    if (!isWindows) {
+      id = `${stats[0]}:${stats[7]}`;
+      if (seenLinks.has(id)) linkTarget = seenLinks.get(id);
+    }
+    if (linkTarget === null) {
+      const type = (yield ['stat', base])[1] & S_IFMT;
+      reachedPipeOrSocket = type === S_IFIFO || type === S_IFSOCK;
+      linkTarget = yield ['readlink', base];
+    }
+    const resolvedLink = lazy.path.resolve(previous, linkTarget);
+    if (!isWindows) seenLinks.set(id, linkTarget);
+    // Resolve the link, then start over.
+    p = lazy.path.resolve(resolvedLink, p.slice(pos));
+    current = base = splitRoot(p);
+    pos = current.length;
+    if (isWindows && !knownHard.has(base)) {
+      yield ['lstat', rootLstatPath(base)];
+      knownHard.add(base);
+    }
+  }
+  return p;
 }
 
 function abortError(signal) {
@@ -760,6 +915,8 @@ module.exports = {
   calls,
   runSync,
   runAsync,
+  driveSync,
+  driveAsync,
   encodeName,
   readFileOptions,
   readFileResult,
