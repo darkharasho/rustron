@@ -223,8 +223,8 @@ function fileURLToPath(path, options = kEmptyObject) {
 }
 
 // Node's PathToFileURL (src/node_url.cc): the path with `%`, `\\` (posix), newline, carriage
-// return and tab escaped (`\\` is `/` on Windows) as the pathname of a file URL, whose setter
-// escapes the rest (`#`, `?`, spaces, ...).
+// return, tab, `[`, `]`, `^`, `|` and `~` escaped (`\\` is `/` on Windows) as the pathname of
+// a file URL, whose setter escapes the rest (`#`, `?`, spaces, ...).
 function fileURLFromPath(filepath, windows, hostname) {
   let escaped = '';
   for (let i = 0; i < filepath.length; i++) {
@@ -234,6 +234,11 @@ function fileURLFromPath(filepath, windows, hostname) {
     else if (c === '\n') escaped += '%0A';
     else if (c === '\r') escaped += '%0D';
     else if (c === '\t') escaped += '%09';
+    else if (c === '[') escaped += '%5B';
+    else if (c === ']') escaped += '%5D';
+    else if (c === '^') escaped += '%5E';
+    else if (c === '|') escaped += '%7C';
+    else if (c === '~') escaped += '%7E';
     else escaped += c;
   }
   const url = new URL('file://');

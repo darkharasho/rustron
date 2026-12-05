@@ -17,6 +17,9 @@ for (const p of samples) {
 // A drive path through the explicit Windows option works on every platform.
 const w = pathToFileURL('C:\\Program Files\\a#1.txt', { windows: true });
 console.log(w.href, fileURLToPath(w, { windows: true }));
+// Characters Node escapes beyond the URL path set.
+console.log(pathToFileURL('/a[b]^|~', { windows: false }).href, pathToFileURL('C:\\a[b]^|~', { windows: true }).href);
+console.log(fileURLToPath(pathToFileURL('/a[b]^|~', { windows: false }), { windows: false }));
 console.log(fileURLToPath('file:///C:/a%20b/c', { windows: true }), fileURLToPath('file://server/share/x', { windows: true }));
 console.log(fileURLToPath('file:///tmp/a%20b', { windows: false }));
 
