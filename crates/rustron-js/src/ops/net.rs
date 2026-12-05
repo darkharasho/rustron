@@ -26,6 +26,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
 use tokio::sync::Notify;
 
@@ -174,9 +175,13 @@ enum Listening {
     #[cfg(unix)]
     Unix(tokio::net::UnixListener, std::path::PathBuf),
     /// The pipe instance waiting for the next client. It is replaced by a new one before the
-    /// connected one is handed out, so a client never finds no instance.
+    /// connected one is handed out, so a client never finds no instance. `None` when making
+    /// that instance failed (or its connect did); the next accept makes one again.
     #[cfg(windows)]
-    Pipe(Rc<tokio::net::windows::named_pipe::NamedPipeServer>, String),
+    Pipe(
+        Option<Rc<tokio::net::windows::named_pipe::NamedPipeServer>>,
+        String,
+    ),
 }
 
 struct Server {
@@ -190,20 +195,8 @@ struct Server {
 #[derive(Clone)]
 struct ServerResource(Rc<Server>);
 
-fn rid_arg(args: &[OpValue]) -> Option<u32> {
-    match args.first() {
-        Some(OpValue::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => {
-            Some(*n as u32)
-        }
-        _ => None,
-    }
-}
-
 fn server_of(state: &mut OpState, args: &[OpValue]) -> Result<Rc<Server>, OpError> {
-    rid_arg(args)
-        .and_then(|rid| state.resources.get::<ServerResource>(rid))
-        .map(|ServerResource(s)| s.clone())
-        .ok_or_else(|| OpError::sys("EBADF", "accept"))
+    super::resource_of(state, args, "accept").map(|ServerResource(s)| s)
 }
 
 fn net_listen(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
@@ -260,14 +253,14 @@ fn listen_ipc(path: &str) -> Result<(Listening, OpValue), OpError> {
             }
         })?;
     Ok((
-        Listening::Pipe(Rc::new(server), path.to_owned()),
+        Listening::Pipe(Some(Rc::new(server)), path.to_owned()),
         OpValue::String(path.to_owned()),
     ))
 }
 
 fn net_close(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     let Some(ServerResource(server)) =
-        rid_arg(&args).and_then(|rid| state.resources.take::<ServerResource>(rid))
+        super::rid_arg(&args).and_then(|rid| state.resources.take::<ServerResource>(rid))
     else {
         return Err(OpError::sys("EBADF", "close"));
     };
@@ -287,11 +280,7 @@ fn net_close(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError
 
 fn net_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     let server = server_of(state, &args)?;
-    if matches!(args.get(1), Some(OpValue::Bool(false))) {
-        state.unref_handle(server.handle);
-    } else {
-        state.reref_handle(server.handle);
-    }
+    super::set_handle_ref(state, server.handle, &args);
     Ok(OpValue::Undefined)
 }
 
@@ -344,8 +333,39 @@ fn tcp_stream(stream: tokio::net::TcpStream) -> IoResource {
     IoResource::duplex(reader, writer, true)
 }
 
-/// The next connection, or `None` once the server is closed.
+/// How long a server waits after an accept fails for a lasting reason (no descriptors left, a
+/// pipe instance that cannot be made) before it reports it, so a server that keeps failing does
+/// not spin. The caller accepts again after the report.
+pub(super) const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+
+/// Whether an accept failure concerns only that connection (the client gave up), so the server
+/// just takes the next one.
+pub(super) fn is_transient(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::BrokenPipe
+    )
+}
+
+/// The next connection, or `None` once the server is closed. Transient failures are skipped;
+/// others are returned after [`ACCEPT_RETRY`].
 async fn accept(server: &Server) -> io::Result<Option<Accepted>> {
+    loop {
+        match accept_once(server).await {
+            Err(e) if is_transient(&e) => continue,
+            Err(e) => {
+                tokio::time::sleep(ACCEPT_RETRY).await;
+                return Err(e);
+            }
+            ok => return ok,
+        }
+    }
+}
+
+async fn accept_once(server: &Server) -> io::Result<Option<Accepted>> {
     #[cfg(windows)]
     if matches!(&*server.listening.borrow(), Some(Listening::Pipe(..))) {
         return accept_pipe(server).await;
@@ -377,21 +397,40 @@ async fn accept(server: &Server) -> io::Result<Option<Accepted>> {
 
 #[cfg(windows)]
 async fn accept_pipe(server: &Server) -> io::Result<Option<Accepted>> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let (pipe, path) = match &*server.listening.borrow() {
-        Some(Listening::Pipe(pipe, path)) => (pipe.clone(), path.clone()),
-        _ => return Ok(None),
-    };
-    pipe.connect().await?;
-    // The next instance first, so a client arriving now finds one.
-    let next = ServerOptions::new().create(&path)?;
-    {
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    // The instance to wait on: the current one, or a new one if the last attempt left none.
+    let (pipe, path) = {
         let mut listening = server.listening.borrow_mut();
-        match &mut *listening {
-            Some(Listening::Pipe(current, _)) => *current = Rc::new(next),
+        let Some(Listening::Pipe(current, path)) = &mut *listening else {
+            return Ok(None);
+        };
+        let pipe = match current {
+            Some(pipe) => pipe.clone(),
+            None => current
+                .insert(Rc::new(ServerOptions::new().create(&*path)?))
+                .clone(),
+        };
+        (pipe, path.clone())
+    };
+    let replace = |next: Option<NamedPipeServer>| -> bool {
+        match &mut *server.listening.borrow_mut() {
+            Some(Listening::Pipe(current, _)) => {
+                *current = next.map(Rc::new);
+                true
+            }
             // Closed meanwhile.
-            _ => return Ok(None),
+            _ => false,
         }
+    };
+    if let Err(e) = pipe.connect().await {
+        // This instance is spent (the client came and went); the next accept makes another.
+        replace(None);
+        return Err(e);
+    }
+    // The next instance first, so a client arriving now finds one. If it cannot be made, the
+    // next accept tries again; this connection is good either way.
+    if !replace(ServerOptions::new().create(&path).ok()) {
+        return Ok(None);
     }
     let pipe =
         Rc::try_unwrap(pipe).map_err(|_| io::Error::other("the pipe instance is still shared"))?;
@@ -480,7 +519,6 @@ async fn connect_ipc(path: &str) -> Result<IoResource, OpError> {
 
 #[cfg(windows)]
 async fn connect_ipc(path: &str) -> Result<IoResource, OpError> {
-    use std::time::Duration;
     use tokio::net::windows::named_pipe::ClientOptions;
     use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
     // Every instance busy: wait for one, as libuv's WaitNamedPipe does (for up to 30 s).

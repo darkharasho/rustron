@@ -89,20 +89,8 @@ struct ServerResource(Rc<Server>);
 /// The response channel of a request JS has not answered yet.
 struct Responder(oneshot::Sender<Response<Full<Bytes>>>);
 
-fn rid_arg(args: &[OpValue]) -> Option<u32> {
-    match args.first() {
-        Some(OpValue::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => {
-            Some(*n as u32)
-        }
-        _ => None,
-    }
-}
-
 fn server_of(state: &mut OpState, args: &[OpValue]) -> Result<Rc<Server>, OpError> {
-    rid_arg(args)
-        .and_then(|rid| state.resources.get::<ServerResource>(rid))
-        .map(|ServerResource(s)| s.clone())
-        .ok_or_else(|| OpError::sys("EBADF", "accept"))
+    super::resource_of(state, args, "accept").map(|ServerResource(s)| s)
 }
 
 fn http_listen(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
@@ -129,48 +117,53 @@ fn http_listen(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpErr
 
 fn http_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     let server = server_of(state, &args)?;
-    if matches!(args.get(1), Some(OpValue::Bool(false))) {
-        state.unref_handle(server.handle);
-    } else {
-        state.reref_handle(server.handle);
-    }
+    super::set_handle_ref(state, server.handle, &args);
     Ok(OpValue::Undefined)
 }
 
 /// Accepts connections until the server closes, serving each on a task of its own.
+enum Accept {
+    Closed,
+    Changed,
+    Done(io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>),
+}
+
 async fn serve(state: Rc<RefCell<OpState>>, server: Rc<Server>) {
     let Some(listener) = server.listener.borrow_mut().take() else {
         return;
     };
     loop {
+        // A fresh wait each time round, polled in the same pass that checks `closed`, so a
+        // notification between the check and the wait is never lost.
         let accepted = {
             let mut changed = pin!(server.changed.notified());
             changed.as_mut().enable();
             poll_fn(|cx| {
                 if server.closed.get() {
-                    return Poll::Ready(None);
+                    return Poll::Ready(Accept::Closed);
                 }
                 if changed.as_mut().poll(cx).is_ready() {
-                    // Something else changed; look again.
-                    changed.set(server.changed.notified());
-                    changed.as_mut().enable();
-                    if server.closed.get() {
-                        return Poll::Ready(None);
-                    }
+                    return Poll::Ready(Accept::Changed);
                 }
-                listener.poll_accept(cx).map(Some)
+                listener.poll_accept(cx).map(Accept::Done)
             })
             .await
         };
         match accepted {
-            None => return,
-            Some(Ok((stream, _))) => {
+            Accept::Closed => return,
+            Accept::Changed => {}
+            Accept::Done(Ok((stream, _))) => {
                 server.connections.set(server.connections.get() + 1);
                 let handle = state.borrow_mut().ref_handle();
                 tokio::task::spawn_local(connection(state.clone(), server.clone(), stream, handle));
             }
-            // A failed accept (the peer gave up, or no descriptors left) is skipped, as Node does.
-            Some(Err(_)) => {}
+            // A failed accept (the peer gave up, or no descriptors left) is skipped, after a
+            // pause so that a lasting failure does not spin.
+            Accept::Done(Err(e)) => {
+                if !super::net::is_transient(&e) {
+                    tokio::time::sleep(super::net::ACCEPT_RETRY).await;
+                }
+            }
         }
     }
 }
@@ -193,7 +186,7 @@ async fn connection(
                 .map(|(name, value)| {
                     OpValue::Array(vec![
                         OpValue::String(name.as_str().to_owned()),
-                        OpValue::String(value.as_bytes().iter().map(|&b| b as char).collect()),
+                        OpValue::String(super::latin1(value.as_bytes())),
                     ])
                 })
                 .collect();
@@ -217,23 +210,27 @@ async fn connection(
     builder.timer(TokioTimer::new());
     let mut conn = pin!(builder.serve_connection(TokioIo::new(stream), service));
     let mut shutting_down = false;
-    {
+    loop {
+        // As in `serve`: a fresh wait each time round, polled in the pass that checks `closed`.
         let mut changed = pin!(server.changed.notified());
         changed.as_mut().enable();
-        let _ = poll_fn(|cx| {
-            if !shutting_down {
-                if changed.as_mut().poll(cx).is_ready() {
-                    changed.set(server.changed.notified());
-                    changed.as_mut().enable();
-                }
-                if server.closed.get() {
-                    shutting_down = true;
-                    conn.as_mut().graceful_shutdown();
-                }
+        if !shutting_down && server.closed.get() {
+            shutting_down = true;
+            conn.as_mut().graceful_shutdown();
+        }
+        let ended = poll_fn(|cx| {
+            if conn.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(true);
             }
-            conn.as_mut().poll(cx)
+            if !shutting_down && changed.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(false);
+            }
+            Poll::Pending
         })
         .await;
+        if ended {
+            break;
+        }
     }
     state.borrow_mut().release(handle);
     server.connections.set(server.connections.get() - 1);
@@ -288,7 +285,8 @@ fn latin1_bytes(text: &str) -> Vec<u8> {
 }
 
 fn http_respond(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
-    let Some(Responder(respond)) = rid_arg(&args).and_then(|rid| state.resources.take(rid)) else {
+    let Some(Responder(respond)) = super::rid_arg(&args).and_then(|rid| state.resources.take(rid))
+    else {
         return Err(OpError::sys("EBADF", "write"));
     };
     let mut args = args.into_iter().skip(1);
@@ -349,7 +347,7 @@ fn http_close(
             server.changed.notify_waiters();
         }
         server.wait_for(|| server.drained()).await;
-        if let Some(rid) = rid_arg(&args) {
+        if let Some(rid) = super::rid_arg(&args) {
             state.borrow_mut().resources.close(rid);
         }
         Ok(OpValue::Undefined)

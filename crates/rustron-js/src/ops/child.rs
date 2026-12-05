@@ -447,20 +447,8 @@ fn child_spawn(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpErr
     Ok(OpValue::Object(out))
 }
 
-fn rid_arg(args: &[OpValue]) -> Option<u32> {
-    match args.first() {
-        Some(OpValue::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => {
-            Some(*n as u32)
-        }
-        _ => None,
-    }
-}
-
 fn child_of(state: &mut OpState, args: &[OpValue]) -> Result<ChildResource, OpError> {
-    rid_arg(args)
-        .and_then(|rid| state.resources.get::<ChildResource>(rid))
-        .cloned()
-        .ok_or_else(|| OpError::sys("EBADF", "child"))
+    super::resource_of(state, args, "child")
 }
 
 /// `{ code, signal }` for an exit status, as Node's `onexit` sees it.
@@ -523,7 +511,7 @@ fn child_wait(
         let c = child.borrow();
         let mut st = state.borrow_mut();
         st.release(c.handle);
-        if let Some(rid) = rid_arg(&args) {
+        if let Some(rid) = super::rid_arg(&args) {
             st.resources.close(rid);
         }
         let status = status.map_err(|e| OpError::from_io(&e, "wait", None))?;
@@ -607,11 +595,7 @@ fn kill_process(c: &mut ChildState, signo: i32) -> Result<(), OpError> {
 fn child_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     let ChildResource(child) = child_of(state, &args)?;
     let handle = child.borrow().handle;
-    if matches!(args.get(1), Some(OpValue::Bool(false))) {
-        state.unref_handle(handle);
-    } else {
-        state.reref_handle(handle);
-    }
+    super::set_handle_ref(state, handle, &args);
     Ok(OpValue::Undefined)
 }
 

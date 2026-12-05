@@ -249,6 +249,43 @@ impl OpState {
     }
 }
 
+/// The resource id an op gets as its first argument.
+pub(crate) fn rid_arg(args: &[OpValue]) -> Option<u32> {
+    match args.first() {
+        Some(OpValue::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => {
+            Some(*n as u32)
+        }
+        _ => None,
+    }
+}
+
+/// A clone of the `T` resource whose id is the op's first argument, or `EBADF` from `syscall`.
+pub(crate) fn resource_of<T: Clone + 'static>(
+    state: &mut OpState,
+    args: &[OpValue],
+    syscall: &str,
+) -> Result<T, OpError> {
+    rid_arg(args)
+        .and_then(|rid| state.resources.get::<T>(rid))
+        .cloned()
+        .ok_or_else(|| OpError::sys("EBADF", syscall))
+}
+
+/// Refs `handle`, or unrefs it when the op's second argument is `false` (the `xRef(rid, refed)`
+/// ops).
+pub(crate) fn set_handle_ref(state: &mut OpState, handle: HandleId, args: &[OpValue]) {
+    if matches!(args.get(1), Some(OpValue::Bool(false))) {
+        state.unref_handle(handle);
+    } else {
+        state.reref_handle(handle);
+    }
+}
+
+/// Bytes as a JS string with one code unit per byte, as Node gives header values.
+pub(crate) fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| b as char).collect()
+}
+
 pub type SyncOp = fn(&mut OpState, Vec<OpValue>) -> Result<OpValue, OpError>;
 
 /// `futures::future::LocalBoxFuture`: a boxed future that need not be `Send`.

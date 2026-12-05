@@ -164,20 +164,8 @@ fn bad_rid(syscall: &str) -> OpError {
     OpError::sys("EBADF", syscall)
 }
 
-fn rid_arg(args: &[OpValue]) -> Option<u32> {
-    match args.first() {
-        Some(OpValue::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => {
-            Some(*n as u32)
-        }
-        _ => None,
-    }
-}
-
 fn stream(state: &mut OpState, args: &[OpValue], syscall: &str) -> Result<IoResource, OpError> {
-    rid_arg(args)
-        .and_then(|rid| state.resources.get::<IoResource>(rid))
-        .cloned()
-        .ok_or_else(|| bad_rid(syscall))
+    super::resource_of(state, args, syscall)
 }
 
 fn io_read(
@@ -338,7 +326,7 @@ fn io_close(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError>
 /// Closes the stream `args[0]` names, as `ioClose` does. Returns whether there was one.
 pub(crate) fn close(state: &mut OpState, args: &[OpValue]) -> bool {
     let Some(IoResource(io)) =
-        rid_arg(args).and_then(|rid| state.resources.take::<IoResource>(rid))
+        super::rid_arg(args).and_then(|rid| state.resources.take::<IoResource>(rid))
     else {
         return false;
     };

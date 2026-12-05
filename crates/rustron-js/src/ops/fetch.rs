@@ -197,7 +197,7 @@ fn fetch_start(
             .map(|(name, value)| {
                 OpValue::Array(vec![
                     OpValue::String(name.as_str().to_owned()),
-                    OpValue::String(latin1(value.as_bytes())),
+                    OpValue::String(super::latin1(value.as_bytes())),
                 ])
             })
             .collect();
@@ -218,11 +218,6 @@ fn fetch_start(
             ("rid".into(), OpValue::Number(rid.into())),
         ]))
     })
-}
-
-/// Header bytes as Node gives them: each byte one code unit.
-fn latin1(bytes: &[u8]) -> String {
-    bytes.iter().map(|&b| b as char).collect()
 }
 
 /// `err` and its causes, `outer: inner: ...`.

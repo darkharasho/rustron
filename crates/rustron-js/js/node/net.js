@@ -323,7 +323,8 @@ class Server extends EventEmitter {
   }
 
   // Takes connections until the server closes. Each 'connection' is emitted on a tick of its own,
-  // so a listener that throws is an uncaught exception, as in Node.
+  // so a listener that throws is an uncaught exception, as in Node. A failed accept is emitted as
+  // 'error' and accepting goes on.
   [kStart]() {
     const rid = this[kRid];
     ops.netAccept(rid).then(
@@ -344,7 +345,11 @@ class Server extends EventEmitter {
         if (this[kRid] === rid) this[kStart]();
         process.nextTick(() => this.emit('connection', socket));
       },
-      (raw) => this.emit('error', errnoException(raw, 'accept')),
+      (raw) => {
+        // As Node: report it and keep accepting. The op already paused before failing.
+        if (this[kRid] === rid) this[kStart]();
+        this.emit('error', errnoException(raw, 'accept'));
+      },
     );
   }
 
