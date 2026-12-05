@@ -9,7 +9,7 @@
 // 'module.exports' as in Node.
 
 const { ops, primordials } = internal;
-const { ObjectKeys, ObjectPrototypeHasOwnProperty, JSONStringify } = primordials;
+const { ObjectKeys, ObjectPrototypeHasOwnProperty, JSONStringify, InternalError } = primordials;
 const loader = require('internal/loader');
 const cjs = require('internal/modules/cjs');
 const { codedError, dirname, pathToFileURL, referrerPath, readFile, stripBOM, resolve } = require(
@@ -26,18 +26,19 @@ const requiredESM = new Map();
 
 // The paths of ES modules whose graph is being loaded or linked. require() of one is a cycle.
 const inProgress = new Set();
-// One list per graph load on the stack: the paths it compiled, which it clears when it ends.
+// The graph loads on the stack, innermost last: `compiled` holds the paths each compiled, which it
+// clears when it ends; `byRequire` is true for a load require() started.
 const loads = [];
 
 // Runs `fn`, a graph load; the modules it compiles are in progress until it returns.
-function withLoad(fn) {
-  const compiled = [];
-  loads.push(compiled);
+function withLoad(byRequire, fn) {
+  const load = { compiled: [], byRequire };
+  loads.push(load);
   try {
     return fn();
   } finally {
     loads.pop();
-    for (const path of compiled) inProgress.delete(path);
+    for (const path of load.compiled) inProgress.delete(path);
   }
 }
 
@@ -49,13 +50,13 @@ function compileESM(path) {
   recordInfo.set(record, { url, path });
   esmRecords.set(path, record);
   inProgress.add(path);
-  if (loads.length) loads[loads.length - 1].push(path);
+  if (loads.length) loads[loads.length - 1].compiled.push(path);
   return record;
 }
 
 // A root module (the main one, or one require()d): compiled, loaded and linked.
-function linkESM(path) {
-  return withLoad(() => {
+function linkESM(path, byRequire) {
+  return withLoad(byRequire, () => {
     const record = compileESM(path);
     ops.moduleLink(record);
     return record;
@@ -92,11 +93,24 @@ function facade(key, url, exports, named) {
 // For import() (`dynamic`), the record's graph is loaded here too.
 function importModule(specifier, referrer, dynamic) {
   if (!dynamic) return importRecord(specifier, referrer);
-  return withLoad(() => {
+  return withLoad(false, () => {
     const record = importRecord(specifier, referrer);
     ops.moduleLoad(record);
     return record;
   });
+}
+
+// A static import, in a graph require() is loading, of a module an outer load is still loading
+// (a require(esm) cycle through an import): Node refuses it. Loads import() starts are exempt.
+function checkImportCycle(specifier, parentPath, path) {
+  const load = loads[loads.length - 1];
+  if (load && load.byRequire && inProgress.has(path) && !load.compiled.includes(path)) {
+    throw codedError(
+      Error,
+      'ERR_REQUIRE_CYCLE_MODULE',
+      `Cannot import Module ${specifier} in a cycle. (from ${parentPath || 'unknown'})`,
+    );
+  }
 }
 
 function importRecord(specifier, referrer) {
@@ -106,6 +120,7 @@ function importRecord(specifier, referrer) {
     case 'builtin':
       return facade(`node:${path}`, `node:${path}`, loader.requireBuiltin(path), true);
     case 'esm':
+      checkImportCycle(specifier, parentPath, path);
       return compileESM(path);
     case 'json': {
       let record = esmRecords.get(path);
@@ -181,7 +196,7 @@ function requireESM(path, parent) {
   let record;
   let promise;
   try {
-    record = linkESM(path);
+    record = linkESM(path, true);
     promise = ops.moduleEvaluate(record);
   } catch (err) {
     throw isEvaluatingError(err) ? requireCycleError(path, parent) : err;
@@ -217,7 +232,7 @@ function requireESM(path, parent) {
 // Runs the main script as an ES module. Its evaluation promise is left alone: a rejection is an
 // unhandled rejection, which is fatal.
 function runMain(path) {
-  ops.moduleEvaluate(linkESM(path));
+  ops.moduleEvaluate(linkESM(path, false));
 }
 
 Object.assign(module.exports, {

@@ -23,6 +23,8 @@
     ObjectPrototypeHasOwnProperty: uncurryThis(Object.prototype.hasOwnProperty),
     JSONParse: JSON.parse,
     JSONStringify: JSON.stringify,
+    // SpiderMonkey's (non-standard) internal error class.
+    InternalError: globalThis.InternalError,
   });
 
   // What internal modules and built-ins get as `internal`.
