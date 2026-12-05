@@ -42,7 +42,7 @@ function init(options) {
   sources = options.sources;
   internalRequire = options.internalRequire;
   cwd = options.cwd;
-  windows = /^[A-Za-z]:[\\/]|^\\\\/.test(cwd);
+  windows = options.windows;
   sep = windows ? '\\' : '/';
 }
 

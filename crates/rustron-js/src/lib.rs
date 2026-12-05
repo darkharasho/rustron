@@ -53,6 +53,7 @@ impl Runtime {
     /// gives exit code 1, as in Node.
     pub fn run_main(&mut self, entry: MainEntry) -> anyhow::Result<i32> {
         let cwd = OpValue::String(self.cwd.to_string_lossy().into_owned());
+        let windows = OpValue::Bool(cfg!(windows));
         let entry = match entry {
             // The loader resolves the file as Node does (extensions, directories) and reads it.
             MainEntry::File(path) => OpValue::Object(vec![
@@ -62,11 +63,13 @@ impl Runtime {
                     OpValue::String(resolve(&self.cwd, &path).to_string_lossy().into_owned()),
                 ),
                 ("cwd".into(), cwd),
+                ("windows".into(), windows),
             ]),
             MainEntry::Eval(code) => OpValue::Object(vec![
                 ("kind".into(), OpValue::String("eval".into())),
                 ("source".into(), OpValue::String(code)),
                 ("cwd".into(), cwd),
+                ("windows".into(), windows),
             ]),
         };
         let engine = &mut self.engine;

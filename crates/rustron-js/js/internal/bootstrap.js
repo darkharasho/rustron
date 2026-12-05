@@ -4,8 +4,10 @@
 //             (src/engine/modules.rs);
 //   sources - every embedded file under js/, keyed by path (`internal/console.js`).
 // It returns the hooks the runtime calls:
-//   runMain({ kind, filename, source, cwd }) - runs the main script (`kind` 'file') or `-e` code
+//   runMain({ kind, filename, source, cwd, windows })
+//                                            - runs the main script (`kind` 'file') or `-e` code
 //                                              (`kind` 'eval') and returns the exit code;
+//                                              `windows` says whether paths are Windows paths;
 //   runTimer(id), runImmediate(id)           - called by the event loop (internal/timers.js);
 //   importModule(specifier, referrer),
 //   importMeta(module, meta)                 - the module hooks (internal/loader.js).
@@ -58,8 +60,8 @@
 
   const loader = internalRequire('internal/loader');
 
-  function runMain({ kind, filename, source, cwd }) {
-    loader.init({ sources, internalRequire, cwd });
+  function runMain({ kind, filename, source, cwd, windows }) {
+    loader.init({ sources, internalRequire, cwd, windows });
     if (kind === 'eval') {
       loader.runEval(source);
     } else {
