@@ -156,8 +156,12 @@ class Socket extends Duplex {
       throw new Error('Socket is already connected or connecting');
     }
     let target;
-    if (options.path !== undefined) {
-      target = { kind: 'ipc', path: String(options.path) };
+    // As in Node: a path makes it a local socket, and must be a string.
+    if (options.path) {
+      if (typeof options.path !== 'string') {
+        throw new codes.ERR_INVALID_ARG_TYPE('options.path', 'string', options.path);
+      }
+      target = { kind: 'ipc', path: options.path };
     } else {
       if (options.port === undefined) {
         throw new codes.ERR_MISSING_ARGS(['options', 'port', 'path']);
@@ -201,7 +205,13 @@ class Socket extends Duplex {
   _write(chunk, encoding, callback) {
     if (this[kRid] === undefined) {
       if (this.connecting) {
-        this[kPendingWrite] = () => this._write(chunk, encoding, callback);
+        // As in Node, the write fails when the socket closes before it connects.
+        const onClose = () => callback(new codes.ERR_SOCKET_CLOSED_BEFORE_CONNECTION());
+        this.once('close', onClose);
+        this[kPendingWrite] = () => {
+          this.off('close', onClose);
+          this._write(chunk, encoding, callback);
+        };
         return;
       }
       callback(new codes.ERR_STREAM_WRITE_AFTER_END());
@@ -305,8 +315,12 @@ class Server extends EventEmitter {
     if (cb) this.once('listening', cb);
     if (this.listening) throw new codes.ERR_SERVER_ALREADY_LISTEN();
     let target;
-    if (options.path !== undefined) {
-      target = { kind: 'ipc', path: String(options.path) };
+    // As in Node: a path makes it a local socket, and must be a string.
+    if (options.path) {
+      if (typeof options.path !== 'string') {
+        throw new codes.ERR_INVALID_ARG_TYPE('options.path', 'string', options.path);
+      }
+      target = { kind: 'ipc', path: options.path };
     } else {
       // listen(), listen(cb) and listen(null) take a random port.
       const port = typeof args[0] === 'function' || options.port === undefined || options.port === null ?
