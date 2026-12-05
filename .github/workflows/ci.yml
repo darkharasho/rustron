@@ -144,6 +144,16 @@ jobs:
           RUSTRON_REQUIRE_NODE: "1"
         run: cargo test -p rustron-js --release
 
+      # rustron-node.exe (built by the test step above) for running HML's tests on a Windows machine
+      # without a Rust toolchain (tools/hml-tests). Uploaded even if a test failed, to debug it there.
+      - name: Upload rustron-node (Windows)
+        if: runner.os == 'Windows' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustron-node-windows
+          path: target/release/rustron-node.exe
+          if-no-files-found: warn
+
       # rustron-js was tested above.
       - name: Test
         run: cargo test --workspace --exclude rustron-js --release  # release: shares one Servo compile with the build step below
