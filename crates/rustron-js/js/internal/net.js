@@ -7,8 +7,20 @@
 //   kStart()               -> starts taking connections (requests) from this[kRid]
 //   kRefHandle(rid, refed)
 //   kCloseHandle(rid)
+//
+// callable(Class) lets a class be called without `new`, as Node's function-style Socket and
+// Server can: calling it constructs. Subclassing and instanceof see the class itself.
+
+function callable(Class) {
+  return new Proxy(Class, {
+    apply(target, thisArg, args) {
+      return new target(...args);
+    },
+  });
+}
 
 module.exports = {
+  callable,
   kRid: Symbol('kRid'),
   kListen: Symbol('kListen'),
   kStart: Symbol('kStart'),

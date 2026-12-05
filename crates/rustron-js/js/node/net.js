@@ -12,7 +12,7 @@ const EventEmitter = require('events');
 const { Duplex } = require('stream');
 const { codes, errnoException, exceptionWithHostPort } = require('internal/errors');
 const { readFromRid, writeToRid, closeRid } = require('internal/stream_rid');
-const { kRid, kListen, kStart, kRefHandle, kCloseHandle } = require('internal/net');
+const { callable, kRid, kListen, kStart, kRefHandle, kCloseHandle } = require('internal/net');
 
 const kInfo = Symbol('kInfo');
 const kRefed = Symbol('kRefed');
@@ -262,8 +262,11 @@ class Server extends EventEmitter {
     if (typeof options === 'function') {
       connectionListener = options;
       options = {};
+    } else if (options == null) {
+      options = {};
+    } else if (typeof options !== 'object') {
+      throw new codes.ERR_INVALID_ARG_TYPE('options', 'Object', options);
     }
-    options = options || {};
     this.allowHalfOpen = Boolean(options.allowHalfOpen);
     this.pauseOnConnect = Boolean(options.pauseOnConnect);
     if (connectionListener) this.on('connection', connectionListener);
@@ -411,10 +414,12 @@ function connect(...args) {
   return socket.connect(normalized);
 }
 
+const CallableSocket = callable(Socket);
+
 module.exports = {
-  Server,
-  Socket,
-  Stream: Socket,
+  Server: callable(Server),
+  Socket: CallableSocket,
+  Stream: CallableSocket,
   createServer,
   connect,
   createConnection: connect,

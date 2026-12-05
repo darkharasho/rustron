@@ -15,7 +15,8 @@ const { Readable } = Stream;
 const { Buffer } = require('buffer');
 const { codes, errnoException } = require('internal/errors');
 const { readFromRid, closeRid } = require('internal/stream_rid');
-const { kRid, kListen, kStart, kRefHandle, kCloseHandle } = require('internal/net');
+const { callable, kRid, kListen, kStart, kRefHandle, kCloseHandle } = require('internal/net');
+const { validateObject } = require('internal/validators');
 
 const kBodyRid = Symbol('kBodyRid');
 const kDraining = Symbol('kDraining');
@@ -286,6 +287,10 @@ class Server extends net.Server {
     if (typeof options === 'function') {
       requestListener = options;
       options = {};
+    } else if (options == null) {
+      options = {};
+    } else {
+      validateObject(options, 'options');
     }
     super(options);
     if (requestListener) this.on('request', requestListener);
@@ -353,7 +358,7 @@ function createServer(options, requestListener) {
 }
 
 module.exports = {
-  Server,
+  Server: callable(Server),
   IncomingMessage,
   ServerResponse,
   createServer,
