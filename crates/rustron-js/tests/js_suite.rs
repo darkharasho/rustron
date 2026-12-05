@@ -6,7 +6,9 @@
 //! - `// rustron-only` skips the Node comparison (for tests of internals).
 //!
 //! Headers are the leading `//` comment lines of the file. Unless a file is `rustron-only`, the same
-//! checks also run against `node` when Node v24 is on PATH, so the `.out` files stay Node's output.
+//! checks also run against `node` when it is Node v24.22.3, so the `.out` files stay Node's output.
+//! Without that Node the comparison is skipped with a note, unless `RUSTRON_REQUIRE_NODE=1` (set in
+//! CI), which makes it a failure.
 //!
 //! One `#[test]` per area directory: `cargo test -p rustron-js --test js_suite <area>`.
 
@@ -15,7 +17,8 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 const RUSTRON_NODE: &str = env!("CARGO_BIN_EXE_rustron-node");
-const NODE_MAJOR: &str = "v24.";
+/// The Node version whose behaviour is the reference.
+const NODE_VERSION: &str = "v24.22.3";
 
 macro_rules! js_areas {
     ($($name:ident $(=> $dir:literal)?),* $(,)?) => {
@@ -79,19 +82,34 @@ fn area_files(area: &str) -> Vec<PathBuf> {
     files
 }
 
-/// `Some(path)` when `node` on PATH is the reference major version.
+/// `Some(path)` when `node` on PATH is the reference version. Otherwise `None`, or a panic when
+/// `RUSTRON_REQUIRE_NODE=1`.
 fn reference_node() -> Option<&'static str> {
-    static NODE: OnceLock<Option<&'static str>> = OnceLock::new();
-    *NODE.get_or_init(|| {
-        let out = Command::new("node").arg("--version").output().ok()?;
-        let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if version.starts_with(NODE_MAJOR) {
-            Some("node")
-        } else {
-            eprintln!("note: node {version:?} is not {NODE_MAJOR}x; skipping Node comparison");
-            None
+    static NODE: OnceLock<Result<&'static str, String>> = OnceLock::new();
+    let required = std::env::var_os("RUSTRON_REQUIRE_NODE").is_some_and(|v| v == "1");
+    let node = NODE.get_or_init(|| {
+        let why = match Command::new("node").arg("--version").output() {
+            Ok(out) => {
+                let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if version == NODE_VERSION {
+                    return Ok("node");
+                }
+                format!("node is {version:?}, not {NODE_VERSION}")
+            }
+            Err(e) => format!("cannot run node: {e}"),
+        };
+        if !required {
+            eprintln!("note: {why}; skipping the Node comparison");
         }
-    })
+        Err(why)
+    });
+    match node {
+        Ok(node) => Some(node),
+        Err(why) if required => {
+            panic!("{why}, and RUSTRON_REQUIRE_NODE=1 requires the Node comparison")
+        }
+        Err(_) => None,
+    }
 }
 
 fn run(program: &str, file: &Path) -> Output {

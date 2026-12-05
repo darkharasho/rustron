@@ -122,18 +122,31 @@ jobs:
         with:
           cache-directories: ~/.cargo
 
+      # Node v24.22.3 is the reference for every tests/js file; js_suite runs each file under it
+      # too. On the self-hosted runner this installs into the runner's tool cache.
+      - name: Install Node (reference for the JS tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
       # rustron-js (main-process JS) builds without Servo: a quick check before the long host build.
       # Release, to share the mozjs compile with the steps below. Niced on the self-hosted machine.
+      # RUSTRON_REQUIRE_NODE=1 makes a missing or wrong Node a failure instead of a skip.
       - name: Test rustron-js (Linux)
         if: runner.os == 'Linux'
+        env:
+          RUSTRON_REQUIRE_NODE: "1"
         run: nice -n 19 cargo test -p rustron-js --release -j 4
 
       - name: Test rustron-js (Windows)
         if: runner.os == 'Windows'
+        env:
+          RUSTRON_REQUIRE_NODE: "1"
         run: cargo test -p rustron-js --release
 
+      # rustron-js was tested above.
       - name: Test
-        run: cargo test --workspace --release  # release: shares one Servo compile with the build step below
+        run: cargo test --workspace --exclude rustron-js --release  # release: shares one Servo compile with the build step below
 
       - name: Build release
         run: cargo build --release -p rustron-host -p rustron-bench
