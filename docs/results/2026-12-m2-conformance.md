@@ -35,7 +35,7 @@ node tests/node-parallel/run.mjs --runtime target/release/rustron-node --all-can
 
 ## Results
 
-217 files listed; all pass on Linux and Windows.
+224 files listed; all pass on Linux and Windows.
 
 | Built-in | Listed | Candidates | Bar | Bar met |
 | --- | ---: | ---: | ---: | --- |
@@ -43,24 +43,24 @@ node tests/node-parallel/run.mjs --runtime target/release/rustron-node --all-can
 | url | 5 | 15 | 5 | yes |
 | events | 25 | 26 | 20 | yes |
 | util | 0 | 3 | 5 | no (see below) |
-| buffer | 35 | 69 | 20 | yes |
+| buffer | 40 | 69 | 20 | yes |
 | fs | 32 | 371 | 20 | yes |
 | crypto | 0 | 9 | 5 | no (see below) |
 | child_process | 7 | 24 | 5 | yes |
 | zlib | 5 | 65 | 5 | yes |
-| net | 44 | 160 | 5 | yes |
+| net | 46 | 160 | 5 | yes |
 | http (server) | 1 | 53 | 5 | no (see below) |
 | timers | 30 | 58 | 20 | yes |
 | process | 20 | 97 | 5 | yes |
 
 | | Linux | Windows |
 | --- | --- | --- |
-| Where | local, Bazzite (Fedora 45), Linux 7.3.5, x86_64 | CI `windows-latest` (run 47586109534); also a Windows 11 machine, `rustron-node.exe` from CI run 47585037204 |
-| rustron-node | `m2-main-js` 44053d2 (Windows 11 machine: 3a71139, same runtime sources), release build | the same commit, CI release build |
-| `run.mjs` | 217 passed, 0 failed | 217 passed, 0 failed (CI and the Windows 11 machine) |
-| Repeat runs | 3 runs at 8 jobs + 1 pinned to one CPU (`taskset -c 0`), all 217 passed 3 runs + 1 pinned to one CPU (`start /affinity 1`) on the Windows 11 machine, all 217 passed |
+| Where | local, Bazzite (Fedora 45), Linux 7.3.5, x86_64; and CI (self-hosted) | CI `windows-latest`; and a Windows 11 machine with the CI-built `rustron-node.exe` |
+| rustron-node | `m2-main-js` 58a6256, release build | the same commit, CI release build |
+| `run.mjs` | 224 passed, 0 failed (local, and CI run 47589806184) | 224 passed, 0 failed (CI run 47589806184, and on the Windows 11 machine) |
+| Repeat runs | 3 runs at 8 jobs + 1 pinned to one CPU (`taskset -c 0`), all passed | 3 runs + 1 pinned to one CPU (`start /affinity 1`) on the Windows 11 machine, all passed; `test-net-error-twice.js` alone 5 more times, all passed |
 
-On Linux, `node run.mjs --runtime node` (Node v24.22.3) passes 215 of the 217: the other two,
+On Linux, `node run.mjs --runtime node` (Node v24.22.3) passes 222 of the 224: the other two,
 `test-buffer-zero-fill-cli.js` and `test-process-emitwarning.js`, need their `// Flags:`
 (`--zero-fill-buffers`, `--no-warnings`) under Node; rustron-node passes them without.
 
@@ -75,7 +75,7 @@ None of them can be met by fixing Rustron within M2's scope and the brief's `com
   `common/`.
 - **util (5):** only 3 candidates (`test-util-format.js`, `test-util-promisify.js`,
   `test-util-promisify-custom-names.mjs`). The second needs `--expose-internals`, the third
-  `common/index.mjs`; `test-util-format.js` is a known bug (below).
+  `common/index.mjs`; `test-util-format.js` needs a V8-only detail (below).
 - **crypto (5):** 9 candidates, and every one needs `common.hasCrypto`, `common/crypto` or another
   missing helper. Node passes none of them with this `common/`.
 - **http (5):** 53 `test-http-server*` candidates, but 16 use the http client (`http.get`,
@@ -85,41 +85,42 @@ None of them can be met by fixing Rustron within M2's scope and the brief's `com
 How far a bigger `common/` would go (not committed; measured once on Linux): adding `hasCrypto`,
 `hasIntl`, the `is<OS>` flags, `platformTimeout`, `skip`, `invalidArgTypeHelper`,
 `mustNotMutateObjectDeep`, `tmpdir.resolve`, `fixtures.readSync` and `common/index.mjs` takes the
-passing candidates from 222 to 257 on Rustron (682 on Node), but path stays at 14, util and crypto
+passing candidates from 222 to 257 on Rustron (measured before the round-1 fixes) (682 on Node), but path stays at 14, util and crypto
 at 0 and http at 2.
 
-## Why the other 750 are excluded
+## Why the other 743 are excluded
 
 | Reason | Files |
 | --- | ---: |
 | `common: <helper>` (a helper or `common/` module the shim doesn't have) | 415 |
 | `out of scope: <api>` (an API M2 doesn't provide) | 254 |
 | `internals` (`--expose-internals` or `internalBinding`) | 65 |
-| `bug: <what>` (known Rustron bugs, below) | 6 |
-| `engine: <what>` (V8-specific behaviour) | 4 |
+| `engine: <what>` (needs V8-only behaviour) | 4 |
 | `layout: <what>` (needs Node's source tree) | 3 |
-| `platform: <what>` (cannot pass on Windows) | 3 |
+| `platform: <what>` (runs a program Windows doesn't have) | 2 |
 
-The `engine`, `layout` and `platform` reasons are not among the brief's three; each is a test
-that cannot pass on any runtime but V8-based Node from Node's own checkout:
+The `engine`, `layout` and `platform` reasons are not among the brief's three. Each file under
+them fails for a reason no change to Rustron can remove:
 
-- `engine`: `test-buffer-constants.js` (V8's `Invalid string length` message),
-  `test-buffer-sharedarraybuffer.js` (no `SharedArrayBuffer` in Rustron's realm),
-  `test-fs-readdir-stack-overflow.js` (SpiderMonkey's stack overflow is an `InternalError`),
-  `test-process-exit-code-validation.js` (V8's message for deleting a non-configurable property).
-- `layout`: `test-path-dirname.js`, `test-fs-realpath-native.js`, `test-process-versions.js`.
-- `platform`: `test-child-process-spawn-event.js` and `test-child-process-execfile-maxbuf.js`
-  run `echo`, which Windows has only inside `cmd.exe`; Node fails them on Windows too.
-  `test-net-error-twice.js` passes on Linux, but on Windows the server side reads the client's
-  FIN (an `'end'`) before the RST that Node's libuv reports as `read ECONNRESET`, and the test
-  expects exactly one `'error'`. Both are valid TCP outcomes; Node gets the RST every time there,
-  rustron-node the FIN (CI run 47585037204, and 3 runs each on a Windows 11 machine).
+- `engine` (the test needs something only V8 has; Node passes them, no SpiderMonkey runtime can):
+  `test-buffer-constants.js` (asserts V8's `RangeError: Invalid string length` text),
+  `test-fs-readdir-stack-overflow.js` (asserts V8's `RangeError: Maximum call stack size exceeded`;
+  SpiderMonkey throws `InternalError: too much recursion`),
+  `test-process-exit-code-validation.js` (asserts V8's `Cannot delete property 'exitCode' of
+  #<process>` text), and `test-util-format.js` (every assertion passes but one, which needs V8's
+  memory of the constructor of an object whose prototype was later set to null:
+  `[Foo: null prototype] {}`; SpiderMonkey objects keep no such record).
+- `layout` (they read files from Node's own checkout): `test-path-dirname.js` (expects its directory
+  to end in `test/parallel`), `test-fs-realpath-native.js` (resolves `./test/parallel/…` from Node's
+  root), `test-process-versions.js` (reads `deps/`).
+- `platform`: `test-child-process-spawn-event.js` and `test-child-process-execfile-maxbuf.js` run the
+  program `echo`, which Windows has only inside `cmd.exe`; Node fails them on Windows too.
 
 Most common missing helpers: `common/index.mjs` (103, every ES-module test), `tmpdir.resolve` (87),
 `platformTimeout` (28), `isIBMi` (23), `invalidArgTypeHelper` (18), `expectWarning` (18), `skip`
 (16, plus 2 that skip only on Windows), `hasCrypto` (10), `isAIX` (10), `localhostIPv4` (10).
 
-Most common out-of-scope APIs: zlib streams (26), fs streams (16, plus the 4 `writeFile`/`appendFile`
+Most common out-of-scope APIs: zlib streams (26), fs streams (17, plus the 4 `writeFile`/`appendFile`
 tests that pass a stream as data), the http client (16), `worker_threads` (15), `node:test` (10),
 `cluster` (6), `socket.setTimeout` (6), `socket.resetAndDestroy` (6),
 `process.getActiveResourcesInfo` (6), brotli (6) and zstd (4). `excluded.txt` names the API for
@@ -151,18 +152,11 @@ failed before the fix and passes after (`cargo test -p rustron-js --test js_suit
 | A closed `net.Socket` can `connect()` again | `net/reconnect.js` | `test-net-reconnect.js` |
 | Buffer number `read*`/`write*` (Node's code), `alloc`, `compare`, `equals` and `copy` check arguments as Node does | `globals/buffer-checks.js` | 13 `test-buffer-*` files |
 
+| SharedArrayBuffer and Atomics in the realm (`sharedMemoryAndAtomics`); `Buffer.byteLength` of shared memory | `globals/shared-array-buffer.js` | `test-buffer-sharedarraybuffer.js` |
+| `Buffer()` called as a function or with `new`, `SlowBuffer` and `Buffer.from` check arguments as Node does | `globals/buffer-function.js` | `test-buffer-new.js`, `test-buffer-no-negative-allocation.js`, `test-buffer-over-max-length.js`, `test-buffer-arraybuffer.js` |
+| A socket paused before it connects doesn't start reading, so it doesn't keep the process alive | `net/paused-exit.js` | `test-net-connect-paused-connection.js` |
+| Error stacks in V8's form (`Name: message`, then `    at fn (file:line:col)`): the engine's V8 stack format, plus the first line for `Error.captureStackTrace` | `globals/error-stack.js` | (most of `test-util-format.js`) |
+| `util.inspect` lists a function's own keys in V8's order | `std/inspect-function-keys.js` | (most of `test-util-format.js`) |
+| A socket write goes to the OS during the call, as libuv's `uv_try_write` does (data written just before `destroy()` arrives; on Windows a closed peer's RST is read as `ECONNRESET`, as with Node) | `net/write-then-destroy.js` | `test-net-error-twice.js` on Windows |
+
 HML's tests still pass after the fixes: 1139 passed, 0 failed on Linux (`tools/hml-tests`).
-
-## Known bugs, not fixed
-
-Listed in `excluded.txt` as `bug:`:
-
-- `Buffer()` called as a function (deprecated, DEP0005) keeps the buffer package's checks:
-  `test-buffer-new.js`, `test-buffer-no-negative-allocation.js`, `test-buffer-over-max-length.js`.
-- `Buffer.from` and `Buffer()` keep the package's checks for ArrayBuffer arguments (an object
-  that only looks like an ArrayBuffer, an offset or length past its end):
-  `test-buffer-arraybuffer.js`.
-- A paused client socket keeps the process alive; a paused libuv handle doesn't:
-  `test-net-connect-paused-connection.js`.
-- `util.inspect` differs from Node in edge cases (the constructor name of a null-prototype
-  object, `showHidden` on functions): `test-util-format.js`.
