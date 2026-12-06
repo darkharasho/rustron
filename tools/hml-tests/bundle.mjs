@@ -4,6 +4,9 @@
 //
 //   node tools/hml-tests/bundle.mjs [--hml <dir>] --out <dir>
 //
+// <out> is emptied first. So that `--out .` or a typo can't wipe a directory, a non-empty <out> is
+// only emptied if it holds MARKER, which each run writes there.
+//
 // For each tests/{main,shared,share}/**/*.test.ts it writes <out>/<same path>.mjs, built with
 // esbuild (platform node, format esm, node built-ins external, `vitest` replaced by shim/vitest.js,
 // HML's node_modules packages bundled in), and <out>/manifest.json:
@@ -20,7 +23,7 @@
 // current directory, so run bundles with the HML checkout as the cwd (run.mjs does). A banner gives
 // the bundle a `require` (createRequire) for bundled CommonJS code that requires built-ins.
 
-import { readdirSync, readFileSync, realpathSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,6 +34,8 @@ const SHIM = path.join(here, 'shim', 'vitest.js')
 const TEST_DIRS = ['main', 'shared', 'share']
 const ELECTRON = /^(electron|electron-updater|@electron-toolkit\/.+)$/
 const VI_MOCK = /\bvi\s*\.\s*(mock|hoisted)\s*[(<]/
+// Marks a directory as this script's output, which a later run may delete.
+const MARKER = '.hml-tests-bundle'
 
 function parseArgs(argv) {
   const args = { hml: path.join(homedir(), 'Documents', 'GitHub', 'hml'), out: null }
@@ -122,6 +127,22 @@ function electronImports(metafile) {
   return [...hits].sort()
 }
 
+// Empties `out`, refusing if it is a non-empty directory that a previous run didn't write.
+function clearOut(out) {
+  if (existsSync(out)) {
+    const entries = readdirSync(out)
+    if (entries.length > 0 && !entries.includes(MARKER)) {
+      console.error(
+        `bundle.mjs: refusing to delete ${out}: it is not empty and has no ${MARKER} from a ` +
+          'previous run. Pass an empty or new directory as --out.'
+      )
+      process.exit(2)
+    }
+  }
+  rmSync(out, { recursive: true, force: true })
+  mkdirSync(out, { recursive: true })
+}
+
 async function main() {
   const { hml, out } = parseArgs(process.argv.slice(2))
   const tests = findTests(hml)
@@ -129,8 +150,8 @@ async function main() {
     console.error(`bundle.mjs: no tests found under ${hml}/tests/{${TEST_DIRS.join(',')}}`)
     process.exit(1)
   }
-  rmSync(out, { recursive: true, force: true })
-  mkdirSync(out, { recursive: true })
+  clearOut(out)
+  writeFileSync(path.join(out, MARKER), 'Output of tools/hml-tests/bundle.mjs; the next run deletes this directory.\n')
 
   const manifest = []
   for (const test of tests) {

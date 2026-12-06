@@ -25,7 +25,10 @@ node run.mjs --out /tmp/hml-bundles --runtime ../../target/release/rustron-node 
   only.
 - `--filter <text>` runs only test files whose path contains the text. `--timeout <ms>` (default
   300000) kills a bundle that hangs.
-- `run.mjs` exits 1 if any test fails, or if a bundle crashes or prints no `RESULT` line.
+- `run.mjs` exits 1 if any test fails, if a bundle crashes or prints no `RESULT` line, or if no
+  test file is selected.
+- `bundle.mjs` empties `--out` first, but only a new or empty directory or one it wrote before
+  (it leaves a `.hml-tests-bundle` marker); any other non-empty directory is refused.
 
 ## What gets bundled
 

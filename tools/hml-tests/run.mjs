@@ -39,6 +39,7 @@ function parseArgs(argv) {
   }
   if (!args.out) usage('--out is required')
   if (!args.runtime) usage('--runtime is required')
+  if (!Number.isFinite(args.timeout) || args.timeout <= 0) usage('--timeout needs a positive number of milliseconds')
   args.out = path.resolve(args.out)
   args.hml = path.resolve(args.hml)
   // A path (not a bare command such as `node`) is resolved now, since the cwd changes.
@@ -118,6 +119,10 @@ async function main() {
   let entries = manifest.filter((m) => m.status === 'ok')
   if (args.filter) entries = entries.filter((m) => m.test.includes(args.filter))
   const skipped = manifest.filter((m) => m.status !== 'ok')
+  if (entries.length === 0) {
+    console.error(`run.mjs: no test files selected${args.filter ? ` (--filter ${JSON.stringify(args.filter)})` : ''}`)
+    process.exit(1)
+  }
 
   const rows = []
   const details = []
