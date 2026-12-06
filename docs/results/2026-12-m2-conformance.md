@@ -151,12 +151,11 @@ failed before the fix and passes after (`cargo test -p rustron-js --test js_suit
 | Closing a server is one more loop turn, so `'beforeExit'` comes again | `net/before-exit-close.js` | `test-process-beforeexit.js` |
 | A closed `net.Socket` can `connect()` again | `net/reconnect.js` | `test-net-reconnect.js` |
 | Buffer number `read*`/`write*` (Node's code), `alloc`, `compare`, `equals` and `copy` check arguments as Node does | `globals/buffer-checks.js` | 13 `test-buffer-*` files |
-
 | SharedArrayBuffer and Atomics in the realm (`sharedMemoryAndAtomics`); `Buffer.byteLength` of shared memory | `globals/shared-array-buffer.js` | `test-buffer-sharedarraybuffer.js` |
 | `Buffer()` called as a function or with `new`, `SlowBuffer` and `Buffer.from` check arguments as Node does | `globals/buffer-function.js` | `test-buffer-new.js`, `test-buffer-no-negative-allocation.js`, `test-buffer-over-max-length.js`, `test-buffer-arraybuffer.js` |
 | A socket paused before it connects doesn't start reading, so it doesn't keep the process alive | `net/paused-exit.js` | `test-net-connect-paused-connection.js` |
 | Error stacks in V8's form (`Name: message`, then `    at fn (file:line:col)`): the engine's V8 stack format, plus the first line for `Error.captureStackTrace` | `globals/error-stack.js` | (most of `test-util-format.js`) |
 | `util.inspect` lists a function's own keys in V8's order | `std/inspect-function-keys.js` | (most of `test-util-format.js`) |
-| A socket write goes to the OS during the call, as libuv's `uv_try_write` does (data written just before `destroy()` arrives; on Windows a closed peer's RST is read as `ECONNRESET`, as with Node) | `net/write-then-destroy.js` | `test-net-error-twice.js` on Windows |
+| A socket write goes to the OS during the call, as libuv's `uv_try_write` does (data written just before `destroy()` arrives; on Windows the server's write to the closed peer then fails once; rustron reports that error as `ECONNABORTED` where Node reports `ECONNRESET`, which the test does not check: it needs exactly one `'error'`) | `net/write-then-destroy.js` | `test-net-error-twice.js` on Windows |
 
 HML's tests still pass after the fixes: 1139 passed, 0 failed on Linux (`tools/hml-tests`).
