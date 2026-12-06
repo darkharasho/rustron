@@ -107,7 +107,9 @@ class Socket extends Duplex {
     if (this[kReadWaiting]) {
       this[kReadWaiting] = false;
       readFromRid(this, info.rid, false);
-    } else {
+    } else if (!this.isPaused()) {
+      // As Node's afterConnect: start reading unless paused, so a paused socket (like a libuv
+      // handle that isn't reading) doesn't keep the process alive.
       this.read(0);
     }
   }
