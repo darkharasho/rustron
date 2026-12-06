@@ -118,9 +118,9 @@ pub(super) unsafe fn format_thrown(cx: &mut JSContext, value: mozjs::jsapi::Hand
             }
         }
         if let Some(OpValue::String(stack)) = property(cx, obj.get(), c"stack") {
-            for frame in stack.lines().filter(|l| !l.is_empty()) {
+            for frame in stack.lines().filter_map(node_frame) {
                 text.push('\n');
-                text.push_str(&node_frame(frame));
+                text.push_str(&frame);
             }
         }
     }
@@ -168,11 +168,23 @@ pub(super) unsafe fn string_of(
     ))
 }
 
-/// SpiderMonkey's `fn@file:line:col` as Node's `    at fn (file:line:col)`.
-fn node_frame(frame: &str) -> String {
-    match frame.split_once('@') {
-        Some(("", location)) => format!("    at {location}"),
-        Some((function, location)) => format!("    at {function} ({location})"),
-        None => format!("    at {frame}"),
+/// A stack line as Node's `    at fn (file:line:col)`: the engine writes V8's form, kept as it is;
+/// SpiderMonkey's `fn@file:line:col` is converted. Other lines (V8's `Name: message` head, which
+/// `text` already has) are left out.
+fn node_frame(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("at ") {
+        if trimmed.len() < line.len() {
+            return Some(format!("    at {rest}"));
+        }
     }
+    let (function, location) = line.split_once('@')?;
+    if !location.contains(':') || function.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(if function.is_empty() {
+        format!("    at {location}")
+    } else {
+        format!("    at {function} ({location})")
+    })
 }

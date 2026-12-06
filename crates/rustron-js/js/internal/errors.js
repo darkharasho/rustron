@@ -38,7 +38,25 @@ function fromOpError(raw) {
   return err;
 }
 
-// `Error: message\n    at fn (file:line:col)` from SpiderMonkey's `fn@file:line:col` stack.
+// The `    at …` frame lines of a stack: V8's form (what the engine writes) as they are, and
+// SpiderMonkey's `fn@file:line:col` lines (a stack from another realm, say) turned into them.
+// Other lines (the `Name: message` head) are left out.
+function stackFrames(stack) {
+  const frames = [];
+  for (const line of String(stack).split('\n')) {
+    if (/^\s+at /.test(line)) {
+      frames.push(`    at ${line.replace(/^\s+at /, '')}`);
+    } else if (/^[^\s@]*@.*:\d+:\d+$/.test(line)) {
+      const at = line.indexOf('@');
+      const fn = line.slice(0, at);
+      const location = line.slice(at + 1);
+      frames.push(fn ? `    at ${fn} (${location})` : `    at ${location}`);
+    }
+  }
+  return frames;
+}
+
+// `Error: message` and the error's frames, as Node prints an uncaught error.
 function formatStack(err) {
   let head;
   try {
@@ -47,14 +65,7 @@ function formatStack(err) {
     head = '[unprintable error]';
   }
   const stack = typeof err.stack === 'string' ? err.stack : '';
-  const frames = stack.split('\n').filter(Boolean).map((line) => {
-    const at = line.indexOf('@');
-    if (at < 0) return `    at ${line}`;
-    const fn = line.slice(0, at);
-    const location = line.slice(at + 1);
-    return fn ? `    at ${fn} (${location})` : `    at ${location}`;
-  });
-  return [head, ...frames].join('\n');
+  return [head, ...stackFrames(stack)].join('\n');
 }
 
 // Node's description of the value a bad argument got: `Received type string ('x')`.
@@ -131,8 +142,11 @@ function makeNodeError(Base, key, message) {
         configurable: true,
       });
       this.code = key;
-      // The stack starts at the caller, as V8's does for Node's errors.
+      // The stack starts at the caller, as V8's does for Node's errors, and its first line is
+      // `Name [code]: message`, as Node's.
+      Object.defineProperty(this, 'name', { value: `${Base.name} [${key}]`, configurable: true, writable: true });
       Error.captureStackTrace?.(this, new.target);
+      delete this.name;
     }
 
     get [kIsNodeError]() {
@@ -429,6 +443,7 @@ module.exports = {
   exceptionWithHostPort,
   systemError,
   formatStack,
+  stackFrames,
   coded,
   invalidArgType,
   invalidArgInstance,

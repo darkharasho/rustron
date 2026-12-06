@@ -90,17 +90,8 @@ function timeLogImpl(name, label, data) {
 
 // `Trace: message` and the caller's frames, as V8 prints them.
 function traceText(message) {
-  const frames = String(new Error().stack || '')
-    .split('\n')
-    .filter(Boolean)
-    .slice(1)
-    .map((line) => {
-      const at = line.indexOf('@');
-      if (at < 0) return `    at ${line}`;
-      const fn = line.slice(0, at);
-      const location = line.slice(at + 1);
-      return fn ? `    at ${fn} (${location})` : `    at ${location}`;
-    });
+  // Leave out traceText's own frame.
+  const frames = require('internal/errors').stackFrames(new Error().stack || '').slice(1);
   return [message ? `Trace: ${message}` : 'Trace', ...frames].join('\n');
 }
 

@@ -78,10 +78,12 @@ function spliceOne(list, index) {
 // Whether the code calling url.parse() (the first frame outside the built-ins) is in a
 // node_modules directory, where Node does not warn.
 function isInsideNodeModules() {
-  const frames = String(new Error().stack || '').split('\n');
+  const frames = require('internal/errors').stackFrames(new Error().stack || '');
   for (const frame of frames) {
-    const at = frame.indexOf('@');
-    const location = frame.slice(at + 1);
+    // `    at fn (location)` or `    at location`.
+    const location = frame.endsWith(')') && frame.includes(' (') ?
+      frame.slice(frame.lastIndexOf(' (') + 2, -1) :
+      frame.replace(/^\s+at /, '');
     if (location === '' || location.startsWith('node:')) continue;
     return /[\\/]node_modules[\\/]/.test(location);
   }

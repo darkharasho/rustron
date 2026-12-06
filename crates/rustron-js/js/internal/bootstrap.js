@@ -23,6 +23,35 @@
   const primordials = {};
   ops.compileFunction(sources['internal/primordials.js'], 'node:internal/primordials', ['primordials'])(primordials);
 
+  // The engine writes stacks in V8's form (src/engine/mod.rs). SpiderMonkey's
+  // Error.captureStackTrace leaves out V8's first line, `Name: message`, so it is added here.
+  const nativeCaptureStackTrace = Error.captureStackTrace;
+  if (typeof nativeCaptureStackTrace === 'function') {
+    Object.defineProperty(Error, 'captureStackTrace', {
+      value: function captureStackTrace(object, constructorOpt) {
+        Reflect.apply(nativeCaptureStackTrace, Error, [object, constructorOpt]);
+        let header;
+        try {
+          const name = object.name === undefined ? 'Error' : String(object.name);
+          const message = object.message === undefined ? '' : String(object.message);
+          header = name === '' ? message : message === '' ? name : `${name}: ${message}`;
+        } catch {
+          header = 'Error';
+        }
+        const frames = object.stack;
+        Object.defineProperty(object, 'stack', {
+          value: typeof frames === 'string' && frames !== '' ? `${header}\n${frames.replace(/\n$/, '')}` : header,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+      },
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
   // What internal modules and built-ins get as `internal`.
   const internal = { ops, errors: undefined, primordials };
 

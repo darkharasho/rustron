@@ -204,6 +204,9 @@ impl Engine {
         unsafe {
             let raw = runtime.cx().raw_cx();
             job_queue = jobs::JobQueue::install(raw)?;
+            // Error stacks in V8's form (`Name: message` then `    at fn (file:line:col)`), as
+            // Node code reads and prints them.
+            mozjs::jsapi::js::SetStackFormat(raw, mozjs::jsapi::js::StackFormat::V8);
             modules::install_hooks(runtime.rt());
             let mut options = RealmOptions::default();
             // Node has SharedArrayBuffer and Atomics (no cross-origin isolation to ask for).

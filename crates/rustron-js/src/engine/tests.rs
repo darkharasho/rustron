@@ -229,7 +229,8 @@ fn compile_function_names_the_file() {
     let OpValue::String(stack) = &items[1] else {
         panic!()
     };
-    assert!(stack.starts_with("@virtual.js:1:"), "stack: {stack}");
+    // The engine writes V8's form: `Error` then `    at virtual.js:1:…`.
+    assert!(stack.starts_with("Error\n    at virtual.js:1:"), "stack: {stack}");
 }
 
 #[test]
