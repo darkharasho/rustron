@@ -236,20 +236,48 @@ fn io_write(
     args: Vec<OpValue>,
 ) -> super::LocalBoxFuture<'static, Result<OpValue, OpError>> {
     let started = stream(&mut state.borrow_mut(), &args, "write");
+    let bytes = match args.into_iter().nth(1) {
+        Some(OpValue::Bytes(b)) => Ok(b),
+        Some(OpValue::String(s)) => Ok(s.into_bytes()),
+        _ => Err(OpError::with_code(
+            "ERR_INVALID_ARG_TYPE",
+            "The \"data\" argument must be a string or Uint8Array",
+        )),
+    };
+    let epipe = || io::Error::from(io::ErrorKind::BrokenPipe);
+    // As libuv's uv_try_write: write what the OS takes now, during the call, and leave the rest
+    // to the future. (Node writes before the loop runs again; a peer that has closed then
+    // resets the connection before its FIN is read, as Node's tests expect.)
+    let mut written = 0;
+    let mut early: Option<io::Error> = None;
+    if let (Ok(IoResource(io)), Ok(bytes)) = (&started, &bytes) {
+        if io.write_waker.borrow().is_none() {
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut writer = io.writer.borrow_mut();
+            if let Some(w) = writer.as_mut() {
+                while written < bytes.len() {
+                    match Pin::new(&mut *w).poll_write(&mut cx, &bytes[written..]) {
+                        Poll::Ready(Ok(0)) => {
+                            early = Some(epipe());
+                            break;
+                        }
+                        Poll::Ready(Ok(n)) => written += n,
+                        Poll::Ready(Err(e)) => {
+                            early = Some(e);
+                            break;
+                        }
+                        Poll::Pending => break,
+                    }
+                }
+            }
+        }
+    }
     Box::pin(async move {
         let IoResource(io) = started?;
-        let bytes = match args.into_iter().nth(1) {
-            Some(OpValue::Bytes(b)) => b,
-            Some(OpValue::String(s)) => s.into_bytes(),
-            _ => {
-                return Err(OpError::with_code(
-                    "ERR_INVALID_ARG_TYPE",
-                    "The \"data\" argument must be a string or Uint8Array",
-                ))
-            }
-        };
-        let epipe = || io::Error::from(io::ErrorKind::BrokenPipe);
-        let mut written = 0;
+        let bytes = bytes?;
+        if let Some(e) = early {
+            return Err(OpError::from_io(&e, "write", None));
+        }
         let result = poll_fn(|cx| {
             let mut writer = io.writer.borrow_mut();
             loop {
