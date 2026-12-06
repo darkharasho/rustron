@@ -5,19 +5,16 @@
 #   internals          uses --expose-internals or internalBinding
 #   common: <helper>   needs a test/common helper (or common/ module) that common/ doesn't have
 #   out of scope: <api> uses an API M2 doesn't provide
-#   engine: <what>     depends on V8-specific behaviour (an error message or class) that
-#                      SpiderMonkey has differently
+#   engine: <what>     needs V8-only behaviour (an error message or class, or internal state)
+#                      that SpiderMonkey does not have; no runtime but V8 can pass it
 #   layout: <what>     depends on where the file sits in Node's source tree
-#   platform: <what>   cannot pass on Windows: assumes a program Windows doesn't have (and fails
-#                      under Node there too), or Windows TCP timing
-#   bug: <what>        a known Rustron bug, not fixed in M2 (docs/results/2026-12-m2-conformance.md)
+#   platform: <what>   runs a program Windows doesn't have; fails under Node on Windows too
 #
 # Only the files in list.txt are vendored (in parallel/).
 
 test-buffer-alloc-unsafe-is-initialized-with-zero-fill-flag.js                 internals
 test-buffer-alloc-unsafe-is-uninitialized.js                                   internals
 test-buffer-alloc.js                                                           common: hasCrypto
-test-buffer-arraybuffer.js                                                     bug: Buffer.from and Buffer() keep buffer@6's checks for ArrayBuffer arguments (no ERR_INVALID_ARG_TYPE/ERR_BUFFER_OUT_OF_BOUNDS)
 test-buffer-backing-arraybuffer.js                                             internals
 test-buffer-bytelength.js                                                      common: invalidArgTypeHelper
 test-buffer-concat.js                                                          common: invalidArgTypeHelper
@@ -34,14 +31,10 @@ test-buffer-indexof.js                                                         c
 test-buffer-isascii.js                                                         out of scope: buffer.isAscii
 test-buffer-isutf8-isascii-fast.js                                             internals
 test-buffer-isutf8.js                                                          out of scope: buffer.isUtf8
-test-buffer-new.js                                                             bug: Buffer() called as a function keeps buffer@6's argument checks (no ERR_INVALID_ARG_TYPE)
-test-buffer-no-negative-allocation.js                                          bug: Buffer() called as a function keeps buffer@6's size checks (no ERR_OUT_OF_RANGE)
-test-buffer-over-max-length.js                                                 bug: Buffer() called as a function keeps buffer@6's size checks (no ERR_OUT_OF_RANGE)
 test-buffer-pending-deprecation.js                                             common: expectWarning
 test-buffer-pool-untransferable.js                                             out of scope: worker_threads module
 test-buffer-resizable.js                                                       out of scope: node:test module
 test-buffer-set-inspect-max-bytes.js                                           out of scope: buffer.INSPECT_MAX_BYTES setter checks
-test-buffer-sharedarraybuffer.js                                               engine: SharedArrayBuffer is not exposed by Rustron's SpiderMonkey realm
 test-buffer-slow.js                                                            common: expectWarning
 test-buffer-swap-fast.js                                                       internals
 test-buffer-tostring-4gb.js                                                    common: skipIf32Bits
@@ -501,7 +494,6 @@ test-net-connect-options-invalid.js                                            o
 test-net-connect-options-ipv6.js                                               common: hasIPv6
 test-net-connect-options-path.js                                               common: PIPE
 test-net-connect-options-port.js                                               common: localhostIPv4
-test-net-connect-paused-connection.js                                          bug: a paused client socket keeps the process alive (a paused libuv handle doesn't)
 test-net-connect-reset-after-destroy.js                                        out of scope: socket.resetAndDestroy
 test-net-connect-reset-before-connected.js                                     common: localhostIPv4
 test-net-connect-reset-until-connected.js                                      out of scope: socket.resetAndDestroy
@@ -511,7 +503,6 @@ test-net-dns-error.js                                                          o
 test-net-dns-lookup-skip.js                                                    common: hasIPv6
 test-net-dns-lookup.js                                                         out of scope: socket 'lookup' event
 test-net-end-close.js                                                          internals
-test-net-error-twice.js                                                        platform: on Windows rustron-node's server reads the client's FIN before the RST that Node's libuv reports (the test expects the RST)
 test-net-isip.js                                                               out of scope: net.isIP/isIPv4/isIPv6
 test-net-isipv4.js                                                             out of scope: net.isIP/isIPv4/isIPv6
 test-net-isipv6.js                                                             out of scope: net.isIP/isIPv4/isIPv6
@@ -701,7 +692,7 @@ test-url-parse-deprecation.js                                                  c
 test-url-parse-format.js                                                       common: hasIntl
 test-url-parse-invalid-input.js                                                common: invalidArgTypeHelper
 test-url-revokeobjecturl.js                                                    out of scope: URL.createObjectURL/revokeObjectURL
-test-util-format.js                                                            bug: util.inspect differs from Node in edge cases (constructor name of null-prototype objects, showHidden on functions)
+test-util-format.js                                                            engine: one assertion needs V8's memory of a null-prototype object's constructor ('[Foo: null prototype] {}'); SpiderMonkey objects keep none (every other assertion passes)
 test-util-promisify-custom-names.mjs                                           common: index.mjs
 test-util-promisify.js                                                         internals
 test-zlib-brotli-16GB.js                                                       common: platformTimeout

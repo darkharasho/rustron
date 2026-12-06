@@ -1,3 +1,4 @@
+test-buffer-arraybuffer.js
 test-buffer-ascii.js
 test-buffer-badhex.js
 test-buffer-bigint64.js
@@ -11,8 +12,11 @@ test-buffer-inheritance.js
 test-buffer-inspect.js
 test-buffer-isencoding.js
 test-buffer-iterator.js
+test-buffer-new.js
+test-buffer-no-negative-allocation.js
 test-buffer-nopendingdep-map.js
 test-buffer-of-no-deprecation.js
+test-buffer-over-max-length.js
 test-buffer-parent-property.js
 test-buffer-prototype-inspect.js
 test-buffer-read.js
@@ -21,6 +25,7 @@ test-buffer-readfloat.js
 test-buffer-readint.js
 test-buffer-readuint.js
 test-buffer-safe-unsafe.js
+test-buffer-sharedarraybuffer.js
 test-buffer-slice.js
 test-buffer-swap.js
 test-buffer-tojson.js
@@ -108,10 +113,12 @@ test-net-connect-after-destroy.js
 test-net-connect-call-socket-connect.js
 test-net-connect-destroy.js
 test-net-connect-no-arg.js
+test-net-connect-paused-connection.js
 test-net-during-close.js
 test-net-eaddrinuse.js
 test-net-end-destroyed.js
 test-net-end-without-connect.js
+test-net-error-twice.js
 test-net-large-string.js
 test-net-listen-close-server-callback-is-not-function.js
 test-net-listen-close-server.js
