@@ -194,7 +194,7 @@ Buffer.isEncoding = function isEncoding(encoding) {
 require('internal/buffer_rw').addBufferPrototypeMethods(Buffer.prototype);
 
 const { validateInteger, validateNumber } = require('internal/validators');
-const { ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE } = require('internal/errors').codes;
+const { ERR_BUFFER_OUT_OF_BOUNDS, ERR_INVALID_ARG_TYPE, ERR_OUT_OF_RANGE } = require('internal/errors').codes;
 const { kMaxLength } = vendored;
 
 for (const name of ['alloc', 'allocUnsafe', 'allocUnsafeSlow']) {
@@ -302,6 +302,85 @@ Buffer.prototype.copy = function copy(target, targetStart, sourceStart, sourceEn
   return nb;
 };
 
+// Buffer.from of anything but a string, as Node checks and converts it (lib/buffer.js `from`,
+// `fromArrayBuffer`, `fromObject`); the package makes the copies.
+const { isAnyArrayBuffer } = require('util/types');
+const fromString = Buffer.from;
+function fromArrayBuffer(obj, byteOffset, length) {
+  if (byteOffset === undefined) {
+    byteOffset = 0;
+  } else {
+    byteOffset = +byteOffset;
+    if (Number.isNaN(byteOffset)) byteOffset = 0;
+  }
+  const maxLength = obj.byteLength - byteOffset;
+  if (maxLength < 0) throw new ERR_BUFFER_OUT_OF_BOUNDS('offset');
+  if (length === undefined) {
+    length = maxLength;
+  } else {
+    length = +length;
+    if (length > 0) {
+      if (length > maxLength) throw new ERR_BUFFER_OUT_OF_BOUNDS('length');
+    } else {
+      length = 0;
+    }
+  }
+  return Reflect.apply(originalFrom, Buffer, [obj, byteOffset, length]);
+}
+function fromObject(obj) {
+  if (obj.length !== undefined || isAnyArrayBuffer(obj.buffer)) {
+    if (typeof obj.length !== 'number') return Buffer.alloc(0);
+    return Reflect.apply(originalFrom, Buffer, [obj]);
+  }
+  if (obj.type === 'Buffer' && Array.isArray(obj.data)) return Reflect.apply(originalFrom, Buffer, [obj.data]);
+  return undefined;
+}
+Buffer.from = function from(value, encodingOrOffset, length) {
+  if (typeof value === 'string') return Reflect.apply(fromString, this, [value, encodingOrOffset]);
+  if (typeof value === 'object' && value !== null) {
+    if (isAnyArrayBuffer(value)) return fromArrayBuffer(value, encodingOrOffset, length);
+    const valueOf = value.valueOf && value.valueOf();
+    if (valueOf != null && valueOf !== value && (typeof valueOf === 'string' || typeof valueOf === 'object')) {
+      return from(valueOf, encodingOrOffset, length);
+    }
+    const b = fromObject(value);
+    if (b) return b;
+    if (typeof value[Symbol.toPrimitive] === 'function') {
+      const primitive = value[Symbol.toPrimitive]('string');
+      if (typeof primitive === 'string') return Reflect.apply(fromString, this, [primitive, encodingOrOffset]);
+    }
+  }
+  throw new ERR_INVALID_ARG_TYPE('first argument', ['string', 'Buffer', 'ArrayBuffer', 'Array', 'Array-like Object'], value);
+};
+
+// Buffer() as a function or with `new` (deprecated, DEP0005), as Node's: a number is a size
+// (Buffer.alloc), anything else goes to Buffer.from. The exported Buffer is the package's
+// function behind this Proxy, so statics and the prototype are the package's.
+function nodeBuffer(arg, encodingOrOffset, length) {
+  if (typeof arg === 'number') {
+    if (typeof encodingOrOffset === 'string') throw new ERR_INVALID_ARG_TYPE('string', 'string', arg);
+    return Buffer.alloc(arg);
+  }
+  return Buffer.from(arg, encodingOrOffset, length);
+}
+// SlowBuffer(size) (deprecated), with Node's size check.
+function SlowBuffer(size) {
+  validateNumber(size, 'size', 0, kMaxLength);
+  return Buffer.allocUnsafeSlow(size);
+}
+
+const ExportedBuffer = new Proxy(Buffer, {
+  apply(target, thisArg, args) {
+    return nodeBuffer(...args);
+  },
+  construct(target, args) {
+    return nodeBuffer(...args);
+  },
+});
+Object.defineProperty(Buffer.prototype, 'constructor', {
+  value: ExportedBuffer, writable: true, enumerable: false, configurable: true,
+});
+
 // Node's util.inspect output: `<Buffer 68 69 ... 10 more bytes>`, then any extra own properties.
 // Adapted from Node v24.22.3 lib/buffer.js `Buffer.prototype[customInspectSymbol]` (MIT, see
 // js/LICENSES-node.md).
@@ -335,7 +414,8 @@ const kStringMaxLength = 2 ** 30 - 2;
 
 module.exports = {
   ...vendored,
-  Buffer,
+  Buffer: ExportedBuffer,
+  SlowBuffer,
   atob,
   btoa,
   Blob,
