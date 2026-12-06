@@ -66,6 +66,7 @@ jobs:
         shell: pwsh
         run: |
           git config --system core.longpaths true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> $env:GITHUB_ENV
 
       # Leave cores free on the self-hosted dev machine.
@@ -153,11 +154,15 @@ jobs:
           nice -n 19 cargo build --release -p rustron-js --bin rustron-node -j 4
           nice -n 19 node tests/node-parallel/run.mjs --runtime target/release/rustron-node
 
+      # pwsh fails a step only on its last command's exit code: check each native command's.
       - name: Node conformance subset (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           cargo build --release -p rustron-js --bin rustron-node
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node tests/node-parallel/run.mjs --runtime target/release/rustron-node.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       # rustron-node.exe (built by the test step above) for running HML's tests on a Windows machine
       # without a Rust toolchain (tools/hml-tests). Uploaded even if a test failed, to debug it there.
