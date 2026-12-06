@@ -309,6 +309,11 @@ fn build_command(options: &SpawnOptions) -> Result<Command, OpError> {
     if is_batch_file(&options.file) {
         return Err(OpError::sys("EINVAL", "spawn"));
     }
+    // libuv on Windows rejects an empty argv (not even argv0) with EINVAL, synchronously.
+    #[cfg(windows)]
+    if options.args.is_empty() {
+        return Err(OpError::sys("EINVAL", "spawn"));
+    }
     let mut command = Command::new(&options.file);
     let args = options.args.get(1..).unwrap_or_default();
     #[cfg(windows)]
