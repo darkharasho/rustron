@@ -20,6 +20,8 @@ const { validateObject } = require('internal/validators');
 
 const kBodyRid = Symbol('kBodyRid');
 const kDraining = Symbol('kDraining');
+const kKeepAlive = Symbol('kKeepAlive');
+const kKeepAliveBuffer = Symbol('kKeepAliveBuffer');
 const kHeaders = Symbol('kHeaders');
 const kChunks = Symbol('kChunks');
 const kHeadersSent = Symbol('kHeadersSent');
@@ -295,6 +297,36 @@ class Server extends net.Server {
     super(options);
     if (requestListener) this.on('request', requestListener);
     this[kDraining] = 0;
+    this[kKeepAlive] = 5000;
+    this[kKeepAliveBuffer] = 1000;
+  }
+
+  // An idle keep-alive connection is closed keepAliveTimeout + keepAliveTimeoutBuffer ms after
+  // its last response; 0 (or any falsy keepAliveTimeout) means never, as in Node.
+  get keepAliveTimeout() {
+    return this[kKeepAlive];
+  }
+
+  set keepAliveTimeout(value) {
+    this[kKeepAlive] = value;
+    this._syncKeepAlive();
+  }
+
+  get keepAliveTimeoutBuffer() {
+    return this[kKeepAliveBuffer];
+  }
+
+  set keepAliveTimeoutBuffer(value) {
+    this[kKeepAliveBuffer] = value;
+    this._syncKeepAlive();
+  }
+
+  _syncKeepAlive() {
+    const rid = this[kRid];
+    if (rid === undefined) return;
+    const timeout = Number(this[kKeepAlive]);
+    const ms = timeout ? timeout + (Number(this[kKeepAliveBuffer]) || 0) : 0;
+    ops.httpKeepAlive(rid, Number.isFinite(ms) && ms > 0 ? ms : 0);
   }
 
   [kListen](target) {
@@ -321,6 +353,7 @@ class Server extends net.Server {
   // its own, so a listener that throws is an uncaught exception, as in Node.
   [kStart]() {
     const rid = this[kRid];
+    this._syncKeepAlive();
     const next = () => {
       ops.httpNextRequest(rid).then(
         (request) => {

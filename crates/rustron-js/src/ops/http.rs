@@ -13,7 +13,10 @@
 //! - `httpClose(rid)` stops listening and ends idle connections; the others end after their
 //!   current response, as Node's `server.close()` does. It resolves once all have ended, and keeps
 //!   the process alive until then;
-//! - `httpRef(rid, refed)` refs or unrefs the server.
+//! - `httpRef(rid, refed)` refs or unrefs the server;
+//! - `httpKeepAlive(rid, ms)` sets how long a keep-alive connection may stay idle after a response
+//!   before it is closed (0: no limit). Node's default, `keepAliveTimeout` plus
+//!   `keepAliveTimeoutBuffer`, is 6000 ms.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -23,6 +26,7 @@ use std::io;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -42,7 +46,11 @@ pub(super) fn register(registry: &mut OpRegistry) {
     registry.sync("httpRespond", http_respond);
     registry.async_op("httpClose", http_close);
     registry.sync("httpRef", http_ref);
+    registry.sync("httpKeepAlive", http_keep_alive);
 }
+
+/// Node's `server.keepAliveTimeout + server.keepAliveTimeoutBuffer` by default.
+const DEFAULT_KEEP_ALIVE: Duration = Duration::from_millis(5000 + 1000);
 
 /// A request waiting for JS to take it.
 struct Pending {
@@ -61,6 +69,8 @@ struct Server {
     closed: Cell<bool>,
     connections: Cell<usize>,
     queue: RefCell<VecDeque<Pending>>,
+    /// How long a connection may be idle after a response; `None`: no limit.
+    keep_alive: Cell<Option<Duration>>,
     /// Notified (all waiters) when a request arrives, the server closes or a connection ends.
     changed: Notify,
 }
@@ -107,6 +117,7 @@ fn http_listen(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpErr
         closed: Cell::new(false),
         connections: Cell::new(0),
         queue: RefCell::default(),
+        keep_alive: Cell::new(Some(DEFAULT_KEEP_ALIVE)),
         changed: Notify::new(),
     })));
     Ok(OpValue::Object(vec![
@@ -118,6 +129,20 @@ fn http_listen(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpErr
 fn http_ref(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     let server = server_of(state, &args)?;
     super::set_handle_ref(state, server.handle, &args);
+    Ok(OpValue::Undefined)
+}
+
+fn http_keep_alive(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let server = server_of(state, &args)?;
+    let keep_alive = match args.get(1) {
+        Some(OpValue::Number(ms)) if ms.is_finite() && *ms > 0.0 => {
+            Some(Duration::from_secs_f64(ms / 1000.0))
+        }
+        _ => None,
+    };
+    server.keep_alive.set(keep_alive);
+    // Connections waiting on the old limit pick up the new one.
+    server.changed.notify_waiters();
     Ok(OpValue::Undefined)
 }
 
@@ -175,9 +200,14 @@ async fn connection(
     handle: HandleId,
 ) {
     let queue_server = server.clone();
+    let activity = Rc::new(Activity::default());
+    let service_activity = activity.clone();
     let service = hyper::service::service_fn(move |request: Request<Incoming>| {
         let server = queue_server.clone();
+        let activity = service_activity.clone();
+        activity.begin();
         async move {
+            let _answered = activity.end_on_drop();
             let (respond, response) = oneshot::channel();
             let (parts, body) = request.into_parts();
             let headers = parts
@@ -214,27 +244,90 @@ async fn connection(
         // As in `serve`: a fresh wait each time round, polled in the pass that checks `closed`.
         let mut changed = pin!(server.changed.notified());
         changed.as_mut().enable();
+        let mut active = pin!(activity.changed.notified());
+        active.as_mut().enable();
         if !shutting_down && server.closed.get() {
             shutting_down = true;
             conn.as_mut().graceful_shutdown();
         }
-        let ended = poll_fn(|cx| {
+        // Idle after a response: closed once the keep-alive time passes, as Node does.
+        let idle_until = match (
+            shutting_down,
+            activity.idle_since.get(),
+            server.keep_alive.get(),
+        ) {
+            (false, Some(since), Some(limit)) => Some(since + limit),
+            _ => None,
+        };
+        let mut idle = pin!(idle_until.map(tokio::time::sleep_until));
+        let step = poll_fn(|cx| {
             if conn.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(true);
+                return Poll::Ready(Step::Ended);
             }
-            if !shutting_down && changed.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(false);
+            if shutting_down {
+                return Poll::Pending;
             }
-            Poll::Pending
+            if changed.as_mut().poll(cx).is_ready() || active.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Step::Changed);
+            }
+            match idle.as_mut().as_pin_mut().map(|sleep| sleep.poll(cx)) {
+                Some(Poll::Ready(())) => Poll::Ready(Step::IdleTimeout),
+                _ => Poll::Pending,
+            }
         })
         .await;
-        if ended {
-            break;
+        match step {
+            Step::Ended => break,
+            Step::Changed => {}
+            Step::IdleTimeout => {
+                shutting_down = true;
+                conn.as_mut().graceful_shutdown();
+            }
         }
     }
     state.borrow_mut().release(handle);
     server.connections.set(server.connections.get() - 1);
     server.changed.notify_waiters();
+}
+
+/// What ended one wait of a connection task.
+enum Step {
+    Ended,
+    Changed,
+    IdleTimeout,
+}
+
+/// Whether a connection has a request in hand, and since when it has been idle after a response.
+#[derive(Default)]
+struct Activity {
+    in_flight: Cell<usize>,
+    /// `None` before the first response and while a request is being answered.
+    idle_since: Cell<Option<tokio::time::Instant>>,
+    changed: Notify,
+}
+
+impl Activity {
+    fn begin(&self) {
+        self.in_flight.set(self.in_flight.get() + 1);
+        self.idle_since.set(None);
+        self.changed.notify_waiters();
+    }
+
+    /// Ends the request when dropped, answered or not.
+    fn end_on_drop(self: &Rc<Self>) -> impl Drop {
+        struct End(Rc<Activity>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                let activity = &self.0;
+                activity.in_flight.set(activity.in_flight.get() - 1);
+                if activity.in_flight.get() == 0 {
+                    activity.idle_since.set(Some(tokio::time::Instant::now()));
+                }
+                activity.changed.notify_waiters();
+            }
+        }
+        End(self.clone())
+    }
 }
 
 fn http_next_request(
