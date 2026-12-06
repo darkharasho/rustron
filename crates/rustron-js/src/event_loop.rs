@@ -17,9 +17,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Instant;
@@ -120,20 +120,35 @@ impl EventLoop {
 
     /// Lets async ops run until one completes or `deadline` passes (`None`: no deadline). They
     /// always get at least one turn, even when `deadline` has passed.
-    fn wait(&self, deadline: Option<Instant>) {
+    ///
+    /// It also ends when the last ref'd handle goes (`unrefed_all`, from
+    /// [`Handles::unrefed_all`](crate::ops::Handles::unrefed_all)), which can happen outside any
+    /// op, so that the loop sees it may exit.
+    fn wait(&self, deadline: Option<Instant>, unrefed_all: &Notify, alive: impl Fn() -> bool) {
         let completions = &self.completions;
         let completed = &self.completed;
         self.runtime().block_on(self.local.run_until(async move {
             tokio::task::yield_now().await;
-            if !completions.borrow().is_empty() {
+            if !completions.borrow().is_empty() || !alive() {
                 return;
             }
+            let mut completed = pin!(completed.notified());
+            let mut unrefed_all = pin!(unrefed_all.notified());
+            let woken = poll_fn(|cx| {
+                if completed.as_mut().poll(cx).is_ready()
+                    || unrefed_all.as_mut().poll(cx).is_ready()
+                {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            });
             match deadline {
                 Some(deadline) => {
                     let deadline = tokio::time::Instant::from_std(deadline);
-                    let _ = tokio::time::timeout_at(deadline, completed.notified()).await;
+                    let _ = tokio::time::timeout_at(deadline, woken).await;
                 }
-                None => completed.notified().await,
+                None => woken.await,
             }
         }));
     }
@@ -185,7 +200,8 @@ pub(crate) fn run(engine: &mut Engine) -> Result<(), JsError> {
                 state.timers.next_deadline()
             }
         };
-        event_loop.wait(deadline);
+        let unrefed_all = state.borrow().handles.unrefed_all();
+        event_loop.wait(deadline, &unrefed_all, alive);
 
         while let Some((id, result)) = event_loop.take_completion() {
             engine.settle(id, result)?;
@@ -269,6 +285,24 @@ mod tests {
         })
     }
 
+    /// `holdInBackground(ms)`: takes a ref'd handle and settles at once; a background task (not
+    /// an op) releases the handle after `ms` milliseconds, as an http connection task does.
+    fn hold_in_background(
+        state: Rc<RefCell<OpState>>,
+        args: Vec<OpValue>,
+    ) -> LocalBoxFuture<'static, Result<OpValue, OpError>> {
+        let ms = match args.first() {
+            Some(OpValue::Number(ms)) => *ms as u64,
+            _ => 0,
+        };
+        let handle = state.borrow_mut().ref_handle();
+        tokio::task::spawn_local(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            state.borrow_mut().release(handle);
+        });
+        Box::pin(async { Ok(OpValue::Undefined) })
+    }
+
     /// `record(value)`: appends `value` to the resource table, in order.
     fn record(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
         state
@@ -285,6 +319,7 @@ mod tests {
         registry.async_op("failLater", fail_later);
         registry.async_op("panicLater", panic_later);
         registry.sync("record", record);
+        registry.async_op("holdInBackground", hold_in_background);
         let options = RuntimeOptions {
             argv: vec![],
             exec_path: "x".into(),
@@ -334,6 +369,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recorded, vec![s("weak"), s("strong")]);
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_handle_released_outside_an_op_lets_the_loop_end() {
+        let started = Instant::now();
+        let recorded =
+            run_loop("ops.holdInBackground(50).then(() => ops.record('held'));").unwrap();
+        assert_eq!(recorded, vec![s("held")]);
         assert!(started.elapsed() < Duration::from_secs(4));
     }
 

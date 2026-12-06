@@ -170,6 +170,10 @@ pub(crate) struct Handles {
     next_id: u32,
     refed: HashMap<u32, bool>,
     refed_count: usize,
+    /// Notified when the last ref'd handle is released or unref'd. A handle can go outside any op
+    /// (a connection task ending in the background), and then nothing else would wake the event
+    /// loop's wait to see that the process may exit; the loop waits on this too.
+    unrefed_all: Rc<tokio::sync::Notify>,
 }
 
 impl Handles {
@@ -181,14 +185,26 @@ impl Handles {
         self.refed.contains_key(&id.0)
     }
 
+    /// What is notified when no handle is ref'd any more (see `unrefed_all`).
+    pub(crate) fn unrefed_all(&self) -> Rc<tokio::sync::Notify> {
+        self.unrefed_all.clone()
+    }
+
+    /// Takes one ref'd handle off the count, waking the loop when it was the last.
+    fn drop_ref(&mut self) {
+        self.refed_count -= 1;
+        if self.refed_count == 0 {
+            self.unrefed_all.notify_one();
+        }
+    }
+
     /// Sets whether `id` is ref'd, adding it under that id if it was released.
     pub(crate) fn set(&mut self, id: HandleId, refed: bool) {
         let old = self.refed.insert(id.0, refed);
-        if old == Some(true) {
-            self.refed_count -= 1;
-        }
-        if refed {
-            self.refed_count += 1;
+        match (old == Some(true), refed) {
+            (true, false) => self.drop_ref(),
+            (false, true) => self.refed_count += 1,
+            _ => {}
         }
     }
 }
@@ -244,7 +260,7 @@ impl OpState {
     /// Ends `id` (its resource was closed).
     pub fn release(&mut self, id: HandleId) {
         if self.handles.refed.remove(&id.0) == Some(true) {
-            self.handles.refed_count -= 1;
+            self.handles.drop_ref();
         }
     }
 }
