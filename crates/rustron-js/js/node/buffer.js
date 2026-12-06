@@ -158,7 +158,14 @@ function base64ByteLength(string) {
 
 const originalByteLength = Buffer.byteLength;
 Buffer.byteLength = function byteLength(string, encoding) {
-  if (typeof string !== 'string') return Reflect.apply(originalByteLength, this, [string, encoding]);
+  if (typeof string !== 'string') {
+    // As Node: any view or ArrayBuffer, shared ones too, is its byteLength.
+    if (ArrayBuffer.isView(string) || string instanceof ArrayBuffer ||
+        (typeof SharedArrayBuffer === 'function' && string instanceof SharedArrayBuffer)) {
+      return string.byteLength;
+    }
+    return Reflect.apply(originalByteLength, this, [string, encoding]);
+  }
   switch (normalizeEncoding(encoding) ?? 'utf8') {
     case 'utf8':
       return utf8ByteLength(string);

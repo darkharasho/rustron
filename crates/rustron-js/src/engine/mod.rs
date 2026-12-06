@@ -205,7 +205,10 @@ impl Engine {
             let raw = runtime.cx().raw_cx();
             job_queue = jobs::JobQueue::install(raw)?;
             modules::install_hooks(runtime.rt());
-            let options = RealmOptions::default();
+            let mut options = RealmOptions::default();
+            // Node has SharedArrayBuffer and Atomics (no cross-origin isolation to ask for).
+            options.creationOptions_.sharedMemoryAndAtomics_ = true;
+            options.creationOptions_.defineSharedArrayBufferConstructor_ = true;
             let obj = JS_NewGlobalObject(
                 raw,
                 &SIMPLE_GLOBAL_CLASS,
