@@ -1,0 +1,3 @@
+spawn returned number
+spawnfile rustron-no-such-command-for-spawn spawnargs []
+error ENOENT spawn rustron-no-such-command-for-spawn rustron-no-such-command-for-spawn []

@@ -290,7 +290,7 @@ ChildProcess.prototype.spawn = function spawn(options) {
   }
 
   // Node's C++ converts each argument with ToString, once.
-  const args = options.args.map(String);
+  const args = this.spawnargs.map(String);
   let spawned = null;
   let failed = null;
   try {
