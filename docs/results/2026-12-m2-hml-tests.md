@@ -1,5 +1,9 @@
 # M2 exit test: HML's tests on rustron-node
 
+**Verdict: passed.** All 84 runnable HML test files give the same result on rustron-node as on
+Node, on Linux (1139 passed, 0 failed) and Windows (1126 passed; the same 5 failures as under Node);
+1 file (`vi.mock`) moves to M3.
+
 HML's main-process vitest tests, bundled by `tools/hml-tests/bundle.mjs` and run by
 `tools/hml-tests/run.mjs` on `rustron-node`, with `--compare-node` running each bundle on Node too.
 

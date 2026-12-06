@@ -26,7 +26,9 @@ It follows Node v24.22.3 (`process.version` is `v24.22.3`; `rustron-node --versi
   `URL`, `TextEncoder`/`TextDecoder`, `AbortController`, `EventTarget`, `structuredClone`.
 
 Not yet: Node-API addons, `worker_threads`, the `http` client (use `fetch`), `https`/`tls`, `dns`,
-zlib streams, brotli and zstd, fs streams and watchers, and Node's command-line options.
+zlib streams, brotli and zstd, fs streams and watchers, and Node's command-line options. Also
+missing: streaming `http` responses (`res.write` is buffered and sent at `res.end()`),
+`req.socket` (it is `null`), `net.Socket#setTimeout`, `process.kill` and `process.stdin`.
 
 How close it is to Node is measured two ways:
 
