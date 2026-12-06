@@ -885,11 +885,22 @@ function getPrefix(constructor, tag, fallback, size = '') {
 }
 
 // Look up the keys of the object.
+// A function's own keys in V8's order: the ones it is made with (length, name, arguments,
+// caller, prototype) first, then the rest as they are. SpiderMonkey adds length and name lazily,
+// after the others. (Rustron addition.)
+const kFunctionOwnKeys = ['length', 'name', 'arguments', 'caller', 'prototype'];
+function v8FunctionKeyOrder(keys) {
+  const first = ArrayPrototypeFilter(kFunctionOwnKeys, (key) => ArrayPrototypeIncludes(keys, key));
+  const rest = ArrayPrototypeFilter(keys, (key) => !ArrayPrototypeIncludes(kFunctionOwnKeys, key));
+  return [...first, ...rest];
+}
+
 function getKeys(value, showHidden) {
   let keys;
   const symbols = ObjectGetOwnPropertySymbols(value);
   if (showHidden) {
     keys = ObjectGetOwnPropertyNames(value);
+    if (typeof value === 'function') keys = v8FunctionKeyOrder(keys);
     if (symbols.length !== 0)
       ArrayPrototypePushApply(keys, symbols);
   } else {
