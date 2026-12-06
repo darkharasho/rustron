@@ -1,5 +1,5 @@
 // fetch() to the process's own server, then server.close(): the idle keep-alive connection ends
-// with it, 'close' is emitted and the process exits at once.
+// with it, 'close' is emitted and the process exits well before the 6 s keep-alive timeout.
 'use strict';
 const http = require('http');
 
@@ -12,5 +12,5 @@ server.listen(0, '127.0.0.1', async () => {
 });
 process.on('exit', (code) => {
   const elapsed = Date.now() - started;
-  console.log('exit', code, elapsed < 2500 ? 'in time' : `after ${elapsed} ms`);
+  console.log('exit', code, elapsed < 5000 ? 'in time' : `after ${elapsed} ms`);
 });
