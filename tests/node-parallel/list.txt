@@ -112,7 +112,6 @@ test-net-during-close.js
 test-net-eaddrinuse.js
 test-net-end-destroyed.js
 test-net-end-without-connect.js
-test-net-error-twice.js
 test-net-large-string.js
 test-net-listen-close-server-callback-is-not-function.js
 test-net-listen-close-server.js

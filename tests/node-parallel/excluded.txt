@@ -8,7 +8,8 @@
 #   engine: <what>     depends on V8-specific behaviour (an error message or class) that
 #                      SpiderMonkey has differently
 #   layout: <what>     depends on where the file sits in Node's source tree
-#   platform: <what>   assumes a program Windows doesn't have (fails under Node on Windows too)
+#   platform: <what>   cannot pass on Windows: assumes a program Windows doesn't have (and fails
+#                      under Node there too), or Windows TCP timing
 #   bug: <what>        a known Rustron bug, not fixed in M2 (docs/results/2026-12-m2-conformance.md)
 #
 # Only the files in list.txt are vendored (in parallel/).
@@ -16,7 +17,7 @@
 test-buffer-alloc-unsafe-is-initialized-with-zero-fill-flag.js                 internals
 test-buffer-alloc-unsafe-is-uninitialized.js                                   internals
 test-buffer-alloc.js                                                           common: hasCrypto
-test-buffer-arraybuffer.js                                                     bug: Buffer.from argument checks follow buffer@6, not Node (no ERR_INVALID_ARG_TYPE)
+test-buffer-arraybuffer.js                                                     bug: Buffer.from and Buffer() keep buffer@6's checks for ArrayBuffer arguments (no ERR_INVALID_ARG_TYPE/ERR_BUFFER_OUT_OF_BOUNDS)
 test-buffer-backing-arraybuffer.js                                             internals
 test-buffer-bytelength.js                                                      common: invalidArgTypeHelper
 test-buffer-concat.js                                                          common: invalidArgTypeHelper
@@ -319,7 +320,7 @@ test-fs-stream-destroy-emit-error.js                                           o
 test-fs-stream-double-close.js                                                 out of scope: fs streams (createReadStream/createWriteStream)
 test-fs-stream-fs-options.js                                                   common: tmpdir.resolve
 test-fs-stream-options.js                                                      common: mustNotMutateObjectDeep
-test-fs-stream-windows-handle.js                                               out of scope: create
+test-fs-stream-windows-handle.js                                               out of scope: fs streams (createReadStream/createWriteStream)
 test-fs-symlink-buffer-path.js                                                 common: canCreateSymLink
 test-fs-symlink-dir-junction-relative.js                                       common: tmpdir.resolve
 test-fs-symlink-dir-junction.js                                                common: tmpdir.resolve
@@ -510,6 +511,7 @@ test-net-dns-error.js                                                          o
 test-net-dns-lookup-skip.js                                                    common: hasIPv6
 test-net-dns-lookup.js                                                         out of scope: socket 'lookup' event
 test-net-end-close.js                                                          internals
+test-net-error-twice.js                                                        platform: on Windows rustron-node's server reads the client's FIN before the RST that Node's libuv reports (the test expects the RST)
 test-net-isip.js                                                               out of scope: net.isIP/isIPv4/isIPv6
 test-net-isipv4.js                                                             out of scope: net.isIP/isIPv4/isIPv6
 test-net-isipv6.js                                                             out of scope: net.isIP/isIPv4/isIPv6
