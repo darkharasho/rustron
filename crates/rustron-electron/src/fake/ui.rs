@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::renderer::{self, Boot, Renderer};
+use super::renderer::{self, Boot, Delivery, Renderer};
 use crate::port::UiHandle;
-use crate::protocol::{Bounds, UiCommand, UiEvent, WindowOp};
+use crate::protocol::{Bounds, DialogKind, UiCommand, UiEvent, WindowOp};
 use crate::{renderer_user_script, RendererConfig};
 
 /// The fake UI, running on its own thread until `quit` or until the JS side drops its port.
@@ -112,7 +112,7 @@ fn run(handle: UiHandle) {
                         let page = renderer::spawn(boot, handle.events.clone());
                         // What was sent before the runtime existed is delivered first, in order.
                         for payload in c.queue.drain(..) {
-                            let _ = page.deliveries.send(payload);
+                            let _ = page.deliveries.send(Delivery::Ipc(payload));
                         }
                         c.renderer = Some(page);
                         // The page itself sends DomReady, DidFinishLoad and FirstFrame.
@@ -132,7 +132,7 @@ fn run(handle: UiHandle) {
                 if let Some(c) = contents.get_mut(&web_contents_id) {
                     match &c.renderer {
                         Some(page) => {
-                            let _ = page.deliveries.send(payload);
+                            let _ = page.deliveries.send(Delivery::Ipc(payload));
                         }
                         None => c.queue.push(payload),
                     }
@@ -195,6 +195,18 @@ fn run(handle: UiHandle) {
                 }
                 None => Vec::new(),
             },
+            UiCommand::ProtocolResponse {
+                request_id,
+                status,
+                headers,
+                body,
+            } => {
+                renderer::answer_protocol(request_id, status, headers, body);
+                Vec::new()
+            }
+            UiCommand::ShowDialog {
+                request_id, kind, ..
+            } => vec![fake_dialog(request_id, kind)],
             UiCommand::Quit { .. } => break,
             _ => Vec::new(),
         };
@@ -221,6 +233,39 @@ fn finish(page: Renderer) {
     }
     if page.thread.is_finished() {
         let _ = page.thread.join();
+    }
+}
+
+/// The answer to a dialog: `RUSTRON_FAKE_DIALOG` (JSON `{canceled, filePaths, filePath}`), or
+/// cancelled when it is not set.
+fn fake_dialog(request_id: u32, kind: DialogKind) -> UiEvent {
+    let answer: Value = std::env::var("RUSTRON_FAKE_DIALOG")
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({ "canceled": true }));
+    let canceled = answer
+        .get("canceled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let file_paths = answer
+        .get("filePaths")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let file_path = answer
+        .get("filePath")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let _ = kind;
+    UiEvent::DialogResult {
+        request_id,
+        canceled,
+        file_paths,
+        file_path,
     }
 }
 

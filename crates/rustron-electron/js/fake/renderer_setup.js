@@ -61,6 +61,18 @@ delete globalThis.process;
 delete globalThis.Buffer;
 delete globalThis.global;
 
+// fetch() of a scheme only the UI knows (a protocol the app handles) goes through the UI.
+const pendingProtocol = new Map();
+const realFetch = globalThis.fetch;
+define('fetch', async function fetch(input, init) {
+  const url = String(input && input.url !== undefined ? input.url : input);
+  const scheme = url.slice(0, Math.max(url.indexOf(':'), 0)).toLowerCase();
+  if (['', 'http', 'https', 'data', 'blob', 'file'].includes(scheme)) return realFetch(input, init);
+  const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+  const id = ops.rendererProtocol(url, method);
+  return new Promise((resolve) => pendingProtocol.set(id, resolve));
+});
+
 function run(source, name) {
   try {
     ops.compileFunction(source, name, []).call(globalThis);
@@ -75,8 +87,15 @@ ops.rendererLoaded();
 
 (async () => {
   for (;;) {
-    const text = await ops.rendererNext();
-    if (text === null) return;
+    const next = await ops.rendererNext();
+    if (next === null) return;
+    if (typeof next === 'object') {
+      const resolve = pendingProtocol.get(next.requestId);
+      pendingProtocol.delete(next.requestId);
+      if (resolve) resolve(new Response(next.body, { status: next.status, headers: next.headers }));
+      continue;
+    }
+    const text = next;
     try {
       globalThis.__rustronDeliver(boot.nonce, text);
     } catch (err) {

@@ -5,6 +5,7 @@
 //! - `// app-dir: <dir>` runs the app in that directory (next to the case) instead of the file,
 //!   as `electron <dir>` does;
 //! - `// stderr-contains: <text>` requires `<text>` in stderr (may repeat);
+//! - `// env: KEY=VALUE` sets an environment variable for the run (may repeat);
 //! - `// rustron-only: <reason>` the case has no Electron reference output (its `.out` is written
 //!   by hand); `tools/electron-ref` skips it.
 //!
@@ -36,6 +37,12 @@ areas! {
     app,
     ipc,
     window,
+    protocol,
+    session,
+    shell,
+    image,
+    stubs,
+    dialog,
     preload,
 }
 
@@ -44,6 +51,7 @@ struct Headers {
     exit: i32,
     stderr_contains: Vec<String>,
     app_dir: Option<String>,
+    env: Vec<(String, String)>,
 }
 
 fn parse_headers(source: &str) -> Headers {
@@ -57,6 +65,12 @@ fn parse_headers(source: &str) -> Headers {
             headers.exit = code.trim().parse().expect("`// exit:` needs an integer");
         } else if let Some(dir) = comment.strip_prefix("app-dir:") {
             headers.app_dir = Some(dir.trim().to_owned());
+        } else if let Some(pair) = comment.strip_prefix("env:") {
+            let (key, value) = pair
+                .trim()
+                .split_once('=')
+                .expect("`// env:` needs KEY=VALUE");
+            headers.env.push((key.to_owned(), value.to_owned()));
         } else if let Some(text) = comment.strip_prefix("stderr-contains:") {
             headers.stderr_contains.push(text.trim().to_owned());
         }
@@ -99,6 +113,7 @@ fn run(file: &Path, headers: &Headers) -> Option<Run> {
     let mut child = Command::new(RUNNER)
         .arg(target)
         .current_dir(file.parent().unwrap())
+        .envs(headers.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

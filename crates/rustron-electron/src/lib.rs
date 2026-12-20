@@ -42,6 +42,8 @@ pub fn extension() -> Extension {
     let mut registry = OpRegistry::new();
     ops::ui::register(&mut registry);
     ops::app::register(&mut registry);
+    ops::shell::register(&mut registry);
+    ops::native_image::register(&mut registry);
     Extension {
         ops: registry,
         sources: JS_SOURCES,

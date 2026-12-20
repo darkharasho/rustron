@@ -5292,6 +5292,7 @@ name = "rustron-electron"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "rustron-js",
  "serde",
  "serde_json",

@@ -11,7 +11,12 @@ use rustron_js::{
     ErrorPolicy, Extension, LocalBoxFuture, MainEntry, OpError, OpRegistry, OpState, OpValue,
     Runtime, RuntimeOptions,
 };
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+
+use tokio::sync::mpsc::{
+    unbounded_channel, UnboundedReceiver, UnboundedSender, WeakUnboundedSender,
+};
 
 use crate::protocol::UiEvent;
 use crate::{transport_text, JS_SOURCES};
@@ -25,10 +30,48 @@ pub(super) struct Boot {
     pub title: Option<String>,
 }
 
+/// What the UI hands a page.
+pub(super) enum Delivery {
+    /// IPC message text for the page's runtime.
+    Ipc(String),
+    /// The answer to a protocol request the page made.
+    Protocol {
+        request_id: u32,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
+}
+
 /// A running fake page. Dropping `deliveries` ends it.
 pub(super) struct Renderer {
-    pub deliveries: UnboundedSender<String>,
+    pub deliveries: UnboundedSender<Delivery>,
     pub thread: JoinHandle<()>,
+}
+
+/// Request ids are unique across pages: a protocol answer finds its page here.
+static NEXT_REQUEST: AtomicU32 = AtomicU32::new(1000);
+static PENDING: Mutex<Vec<(u32, WeakUnboundedSender<Delivery>)>> = Mutex::new(Vec::new());
+
+/// Routes the UI's `protocolResponse` to the page that asked.
+pub(super) fn answer_protocol(
+    request_id: u32,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+) {
+    let mut pending = PENDING.lock().unwrap();
+    if let Some(at) = pending.iter().position(|(id, _)| *id == request_id) {
+        let (_, sender) = pending.remove(at);
+        if let Some(sender) = sender.upgrade() {
+            let _ = sender.send(Delivery::Protocol {
+                request_id,
+                status,
+                headers,
+                body,
+            });
+        }
+    }
 }
 
 struct Link {
@@ -37,12 +80,15 @@ struct Link {
     /// The next `requestId` for a navigation or `window.open` (the UI's answers are not awaited:
     /// the fake page never leaves its `data:` URL).
     next_request: u32,
+    /// For protocol requests: where the answer should go (weak, so the page can still end).
+    me: WeakUnboundedSender<Delivery>,
 }
 
-struct Incoming(UnboundedReceiver<String>);
+struct Incoming(UnboundedReceiver<Delivery>);
 
 pub(super) fn spawn(boot: Boot, events: UnboundedSender<UiEvent>) -> Renderer {
     let (tx, rx) = unbounded_channel();
+    let me = tx.downgrade();
     let thread = std::thread::Builder::new()
         .name(format!("fake-renderer-{}", boot.web_contents_id))
         .spawn(move || {
@@ -57,6 +103,7 @@ pub(super) fn spawn(boot: Boot, events: UnboundedSender<UiEvent>) -> Renderer {
                     boot,
                     events,
                     next_request: 1,
+                    me,
                 });
                 rt.put_state(Incoming(rx));
                 rt.run_main(MainEntry::Eval(String::new()))
@@ -80,6 +127,7 @@ fn extension() -> Extension {
     ops.sync("rendererTitle", title);
     ops.sync("rendererNavigate", navigate);
     ops.sync("rendererOpen", open);
+    ops.sync("rendererProtocol", protocol);
     ops.async_op("rendererNext", next);
     Extension {
         ops,
@@ -215,7 +263,22 @@ fn open(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
     Ok(OpValue::Undefined)
 }
 
-/// `rendererNext()`: the next message text for the page, or `null` when the window is gone.
+/// `rendererProtocol(url, method)`: the page fetched a URL the UI must answer; returns the id.
+fn protocol(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let (url, method) = (string_arg(&args, 0), string_arg(&args, 1));
+    let link = link(state)?;
+    let request_id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    PENDING.lock().unwrap().push((request_id, link.me.clone()));
+    let _ = link.events.send(UiEvent::ProtocolRequest {
+        request_id,
+        url,
+        method,
+        headers: Vec::new(),
+    });
+    Ok(OpValue::Number(f64::from(request_id)))
+}
+
+/// `rendererNext()`: the next message (text, or a protocol answer) for the page, or `null` when the window is gone.
 fn next(
     state: Rc<RefCell<OpState>>,
     _: Vec<OpValue>,
@@ -228,7 +291,28 @@ fn next(
         let next = rx.recv().await;
         state.borrow_mut().put_extra(Incoming(rx));
         Ok(match next {
-            Some(text) => OpValue::String(text),
+            Some(Delivery::Ipc(text)) => OpValue::String(text),
+            Some(Delivery::Protocol {
+                request_id,
+                status,
+                headers,
+                body,
+            }) => OpValue::Object(vec![
+                ("requestId".into(), OpValue::Number(f64::from(request_id))),
+                ("status".into(), OpValue::Number(f64::from(status))),
+                (
+                    "headers".into(),
+                    OpValue::Array(
+                        headers
+                            .into_iter()
+                            .map(|(k, v)| {
+                                OpValue::Array(vec![OpValue::String(k), OpValue::String(v)])
+                            })
+                            .collect(),
+                    ),
+                ),
+                ("body".into(), OpValue::Bytes(body)),
+            ]),
             None => OpValue::Null,
         })
     })
