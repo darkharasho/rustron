@@ -25,9 +25,9 @@ pub struct AppProtocol {
 }
 
 impl AppProtocol {
-    /// `root` is canonicalized; it must exist.
+    /// `root` is canonicalized (without the Windows `\\?\` prefix); it must exist.
     pub fn new(root: &Path) -> std::io::Result<Self> {
-        Ok(AppProtocol { root: root.canonicalize()? })
+        Ok(AppProtocol { root: dunce::canonicalize(root)? })
     }
 
     pub fn respond(&self, url: &Url) -> Response {
@@ -41,7 +41,7 @@ impl AppProtocol {
         }
         let rel = decoded.trim_start_matches('/');
         let rel = if rel.is_empty() { "index.html" } else { rel };
-        let canonical = match self.root.join(rel).canonicalize() {
+        let canonical = match dunce::canonicalize(self.root.join(rel)) {
             Ok(p) => p,
             Err(_) => return Response::status(404),
         };

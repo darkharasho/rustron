@@ -40,12 +40,15 @@ fn parse_legacy(args: impl Iterator<Item = String>) -> Result<HostOptions, Strin
 }
 
 fn main() -> ExitCode {
+    rustron_host::ipc_shutdown_guard::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // Servo's content processes are re-runs of this binary. This is checked first, before
     // anything else touches the process.
     if args.first().map(String::as_str) == Some("--content-process") {
         let Some(token) = args.get(1).cloned() else { return ExitCode::from(2) };
+        // Nothing to report from a content process: it ends once its pipelines are gone.
+        rustron_host::ipc_shutdown_guard::arm(0);
         servo::run_content_process(token);
         return ExitCode::SUCCESS;
     }

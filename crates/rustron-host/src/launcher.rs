@@ -71,7 +71,7 @@ fn user_data_dir(app_dir: &Path) -> PathBuf {
 
 /// Runs the app to its exit code.
 pub fn run(args: Args) -> anyhow::Result<i32> {
-    let app_dir = args.app_dir.canonicalize().with_context(|| format!("app dir {}", args.app_dir.display()))?;
+    let app_dir = dunce::canonicalize(&args.app_dir).with_context(|| format!("app dir {}", args.app_dir.display()))?;
     let ui_options = UiOptions {
         mode: if args.headless { Mode::Headless } else { Mode::Headed },
         user_data: user_data_dir(&app_dir),
@@ -131,8 +131,20 @@ fn run_headless(options: UiOptions, spec: AppSpec) -> anyhow::Result<i32> {
         }
     };
     ui.shutdown();
+    let result = finish(Some(code), js);
+    end(ui, result)
+}
+
+/// Shuts the engine down once the exit code is settled (see `ipc_shutdown_guard`).
+fn end(mut ui: Ui, result: anyhow::Result<i32>) -> anyhow::Result<i32> {
+    let code = match &result {
+        Ok(code) => (*code).clamp(0, 255),
+        Err(_) => 1,
+    };
+    crate::ipc_shutdown_guard::arm(code);
+    ui.drop_engine();
     drop(ui);
-    finish(Some(code), js)
+    result
 }
 
 #[derive(Debug)]
@@ -145,9 +157,12 @@ struct HeadedApp {
 
 impl HeadedApp {
     fn after(&mut self, event_loop: &ActiveEventLoop) {
+        if self.quit.is_some() {
+            return;
+        }
         if let Some(code) = self.ui.as_ref().and_then(Ui::quit_code) {
             self.quit = Some(code);
-            if let Some(mut ui) = self.ui.take() {
+            if let Some(ui) = self.ui.as_mut() {
                 ui.shutdown();
             }
             event_loop.exit();
@@ -159,15 +174,19 @@ impl ApplicationHandler<UserWake> for HeadedApp {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: UserWake) {
-        if let Some(ui) = self.ui.as_mut() {
-            ui.pump(Some(event_loop));
+        if self.quit.is_none() {
+            if let Some(ui) = self.ui.as_mut() {
+                ui.pump(Some(event_loop));
+            }
         }
         self.after(event_loop);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
-        if let Some(ui) = self.ui.as_mut() {
-            ui.window_event(event_loop, window, event);
+        if self.quit.is_none() {
+            if let Some(ui) = self.ui.as_mut() {
+                ui.window_event(event_loop, window, event);
+            }
         }
         self.after(event_loop);
     }
@@ -182,6 +201,9 @@ fn run_headed(options: UiOptions, spec: AppSpec) -> anyhow::Result<i32> {
     let (js, handle) = spawn_js(spec, wake.clone());
     let mut app = HeadedApp { ui: Some(Ui::new(options, handle, wake)), quit: None };
     event_loop.run_app(&mut app).context("event loop failed")?;
-    drop(app.ui.take());
-    finish(app.quit, js)
+    let result = finish(app.quit, js);
+    match app.ui.take() {
+        Some(ui) => end(ui, result),
+        None => result,
+    }
 }

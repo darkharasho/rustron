@@ -99,7 +99,7 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(opts: UiOptions, handle: UiHandle, wake: Wake) -> Self {
-        let app_dir_canonical = opts.app_dir.canonicalize().unwrap_or_else(|_| opts.app_dir.clone());
+        let app_dir_canonical = dunce::canonicalize(&opts.app_dir).unwrap_or_else(|_| opts.app_dir.clone());
         Ui {
             opts,
             handle: Some(handle),
@@ -291,7 +291,7 @@ impl Ui {
             return Ok(url);
         }
         let path = url.to_file_path().map_err(|_| "not a local path".to_owned())?;
-        let path = path.canonicalize().unwrap_or(path);
+        let path = dunce::canonicalize(&path).unwrap_or(path);
         let relative = path
             .strip_prefix(&self.app_dir_canonical)
             .map_err(|_| format!("ERR_FILE_NOT_FOUND: {} is outside the app directory", path.display()))?;
@@ -822,7 +822,8 @@ impl Ui {
         }
     }
 
-    /// Closes every page, then the engine, then the windows: the content processes end with it.
+    /// Closes every page and ends the JS side's event stream. The engine stays up until
+    /// [`Ui::drop_engine`], so the caller can settle the exit code first.
     pub fn shutdown(&mut self) {
         let ids: Vec<u32> = self.windows.values().map(|w| w.web_contents_id).collect();
         if let Some(engine) = self.engine.as_mut() {
@@ -831,12 +832,16 @@ impl Ui {
             }
         }
         self.pending.clear();
+        // Ends the JS side's event stream.
+        self.handle = None;
+    }
+
+    /// Shuts the engine down, then drops the windows: the content processes end with it.
+    pub fn drop_engine(&mut self) {
         self.engine = None;
         self.windows.clear();
         self.by_winit.clear();
         self.by_contents.clear();
-        // Ends the JS side's event stream.
-        self.handle = None;
     }
 }
 

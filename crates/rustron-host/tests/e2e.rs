@@ -55,7 +55,7 @@ fn cases_dir() -> PathBuf {
 
 fn run_case(name: &str) {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let file = cases_dir().join(format!("{name}.js")).canonicalize().unwrap();
+    let file = dunce::canonicalize(cases_dir().join(format!("{name}.js"))).unwrap();
     let source = std::fs::read_to_string(&file).unwrap();
     let headers = parse_headers(&source);
     // `<name>.rustron.out` replaces `<name>.out` where the host knowingly differs from Electron
@@ -106,6 +106,10 @@ fn run_case(name: &str) {
     };
     let stdout = String::from_utf8_lossy(&stdout.join().unwrap()).into_owned();
     let stderr = String::from_utf8_lossy(&stderr.join().unwrap()).into_owned();
+    // The host's workaround for the ipc-channel shutdown race (src/ipc_shutdown_guard.rs) says so.
+    if stderr.contains("ipc-channel shutdown race") {
+        eprintln!("NOTE {name}: ipc-channel shutdown race hit and handled");
+    }
     let mut problems = Vec::new();
     match status {
         None => problems.push(format!("still running after {TIMEOUT:?}, killed")),

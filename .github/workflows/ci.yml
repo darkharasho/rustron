@@ -191,6 +191,29 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude rustron-js --exclude rustron-electron --release  # release: shares one Servo compile with the build step below
 
+      # The Windows-only ipc-channel shutdown abort is intermittent, so one green run proves nothing:
+      # repeat the host's e2e tests. Each run is seconds once built.
+      - name: Repeat host e2e (Windows)
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        run: |
+          $failed = 0
+          for ($i = 1; $i -le 15; $i++) {
+            cargo test -p rustron-host --test e2e --release -- --nocapture 2>&1 | Tee-Object -FilePath "e2e-$i.log" | Select-String -Pattern "NOTE |test result|FAILED|panicked"
+            if ($LASTEXITCODE) { $failed++; Write-Host "::error::e2e repeat $i failed" }
+          }
+          Write-Host "e2e repeats failed: $failed of 15"
+          if ($failed) { exit 1 }
+
+      # The bug itself, in isolation (ignored: it aborts on ipc-channel 0.23.1 until the fork fixes it).
+      - name: Repro ipc-channel receiver-set drop abort (Windows)
+        if: runner.os == 'Windows' && !cancelled()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo test -p rustron-host --test ipc_receiver_set_drop --release -- --ignored --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       # rustron-js builds rustron-node (already built by the steps above).
       - name: Build release
         run: cargo build --release -p rustron-host -p rustron-bench -p rustron-js
