@@ -190,6 +190,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 4: Run it.** Expected: PASS on Node and `rustron-node`.
 - [ ] **Step 5: Commit.** `feat(electron): structured-clone IPC codec`.
 
+> **As built.** Wire details that differ from the sketch above: array and object entries are `[key, node]` with string keys (arrays keep their other own enumerable keys, as `structuredClone` does); views hold a `["r", i]` reference to their `ArrayBuffer` (so views of one buffer keep sharing it, and a Node `Buffer` still arrives as `Uint8Array`) instead of base64 bytes of their own; `["w", kind, node]` encodes `Number`/`String`/`Boolean`/`BigInt` wrapper objects; a Date holds a node (so an invalid date survives). `codec_suite.rs` runs the check on `rustron_js::Runtime` in-process (a bin of another package has no `CARGO_BIN_EXE_` variable) and on `node`. 51 values and 5 refused cases match `structuredClone`. A Proxy cannot be detected from JS and is cloned as its target.
+
 ### Task 5: Renderer runtime, preload, `contextBridge` and IPC
 
 **Files:**
