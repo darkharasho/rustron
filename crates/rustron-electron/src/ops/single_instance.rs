@@ -1,5 +1,5 @@
-//! The single-instance lock. The endpoint is a Unix socket (`<userData>/RustronSingleton`) or a
-//! named pipe (`\\.\pipe\rustron-<hash>`); JS picks the name. The first instance listens. A later
+//! The single-instance lock. The endpoint is a Unix socket (`<userData>/RustronSingleton`) or, on
+//! Windows, a loopback listener named by that file; JS picks the path. The first instance listens. A later
 //! one connects, sends one JSON line (`{ argv, cwd, additionalData }`), waits for the line `ok`,
 //! and is told it did not get the lock.
 
@@ -211,66 +211,111 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use std::fs::OpenOptions;
-    use std::io::ErrorKind;
+    //! Windows: a named pipe was tried first and hung the process at exit in CI, so the lock is a
+    //! loopback TCP listener instead. `<userData>/RustronSingleton` is created exclusively and holds
+    //! `<port> <token>`; a client must send the token with its payload, so another local program
+    //! can't pose as a second instance. A file nobody answers on is stale and taken over.
+
+    use std::hash::{BuildHasher, Hasher};
+    use std::io::{ErrorKind, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::path::Path;
     use std::time::Duration;
 
-    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use super::{converse, notify_blocking, IO_TIMEOUT};
 
-    use super::{converse, notify_blocking};
-
-    const ERROR_ACCESS_DENIED: i32 = 5;
-    const ERROR_PIPE_BUSY: i32 = 231;
-
-    /// The pipe instance waiting for the next client, and the pipe's name.
     pub(super) struct Listener {
-        pipe: NamedPipeServer,
-        name: String,
+        inner: tokio::net::TcpListener,
+        token: String,
+    }
+
+    fn token() -> String {
+        let state = std::collections::hash_map::RandomState::new();
+        let mut out = String::new();
+        for salt in 0..2u8 {
+            let mut hasher = state.build_hasher();
+            hasher.write_u8(salt);
+            hasher.write_u32(std::process::id());
+            out.push_str(&format!("{:016x}", hasher.finish()));
+        }
+        out
+    }
+
+    fn read_endpoint(path: &Path) -> Option<(u16, String)> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let (port, token) = text.trim().split_once(' ')?;
+        Some((port.parse().ok()?, token.to_owned()))
     }
 
     pub(super) fn acquire(endpoint: &str, payload: &str) -> Result<Option<Listener>, String> {
-        match ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(endpoint)
-        {
-            Ok(pipe) => Ok(Some(Listener {
-                pipe,
-                name: endpoint.to_owned(),
-            })),
-            Err(err)
-                if err.raw_os_error() == Some(ERROR_ACCESS_DENIED)
-                    || err.kind() == ErrorKind::PermissionDenied =>
-            {
-                // Another instance has the pipe: tell it, waiting out a busy pipe.
-                let mut tries = 0;
-                loop {
-                    match OpenOptions::new().read(true).write(true).open(endpoint) {
-                        Ok(file) => {
-                            notify_blocking(file, payload)
+        let path = Path::new(endpoint);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut unreadable = 0;
+        for _ in 0..60 {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(mut file) => {
+                    let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+                        .map_err(|e| format!("{endpoint}: {e}"))?;
+                    std_listener
+                        .set_nonblocking(true)
+                        .map_err(|e| format!("{endpoint}: {e}"))?;
+                    let port = std_listener
+                        .local_addr()
+                        .map_err(|e| format!("{endpoint}: {e}"))?
+                        .port();
+                    let token = token();
+                    write!(file, "{port} {token}").map_err(|e| format!("{endpoint}: {e}"))?;
+                    drop(file);
+                    let inner = tokio::net::TcpListener::from_std(std_listener)
+                        .map_err(|e| format!("{endpoint}: {e}"))?;
+                    return Ok(Some(Listener { inner, token }));
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(format!("{endpoint}: {err}")),
+            }
+            match read_endpoint(path) {
+                Some((port, token)) => {
+                    let address = SocketAddr::from(([127, 0, 0, 1], port));
+                    match TcpStream::connect_timeout(&address, IO_TIMEOUT) {
+                        Ok(stream) => {
+                            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                            notify_blocking(stream, &format!("{token}:{payload}"))
                                 .map_err(|e| format!("{endpoint}: {e}"))?;
                             return Ok(None);
                         }
-                        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 100 => {
-                            tries += 1;
-                            std::thread::sleep(Duration::from_millis(50));
+                        // Nobody listens: a stale file. Remove it and try to take the lock.
+                        Err(_) => {
+                            let _ = std::fs::remove_file(path);
                         }
-                        Err(e) => return Err(format!("{endpoint}: {e}")),
+                    }
+                }
+                None => {
+                    // Empty: its creator may still be writing. Give it a moment, then call it stale.
+                    unreadable += 1;
+                    if unreadable > 10 {
+                        let _ = std::fs::remove_file(path);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             }
-            Err(err) => Err(format!("{endpoint}: {err}")),
         }
+        Err(format!("{endpoint}: could not take the lock"))
     }
 
     pub(super) async fn next_message(listener: &mut Listener) -> std::io::Result<Option<String>> {
-        listener.pipe.connect().await?;
-        // The next instance first, so a client arriving now finds one.
-        let next = ServerOptions::new().create(&listener.name)?;
-        let connected = std::mem::replace(&mut listener.pipe, next);
-        converse(connected).await
+        let (stream, _) = listener.inner.accept().await?;
+        let line = converse(stream).await?;
+        let prefix = format!("{}:", listener.token);
+        Ok(line.and_then(|l| l.strip_prefix(&prefix).map(str::to_owned)))
     }
 
-    pub(super) fn cleanup(_endpoint: &str) {}
+    pub(super) fn cleanup(endpoint: &str) {
+        let _ = std::fs::remove_file(endpoint);
+    }
 }
 
 #[cfg(not(any(unix, windows)))]

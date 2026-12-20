@@ -163,16 +163,13 @@ class App extends EventEmitter {
     return info.locale;
   }
 
-  // The lock: a Unix socket in userData (Linux), a named pipe named from it (Windows). The first
-  // instance listens and gets `second-instance`; a later one tells it and gets `false`.
+  // The lock: a Unix socket in userData (Linux), or a file there naming a loopback port and a
+  // token (Windows). The first instance listens and gets `second-instance`; a later one tells it
+  // and gets `false`.
   requestSingleInstanceLock(additionalData) {
     if (this._lockHeld) return true;
     const userData = getPath('userData');
-    let endpoint = pathModule.join(userData, 'RustronSingleton');
-    if (info.windows) {
-      const hash = require('node/crypto').createHash('sha256').update(userData).digest('hex');
-      endpoint = `\\\\.\\pipe\\rustron-${hash.slice(0, 16)}`;
-    }
+    const endpoint = pathModule.join(userData, 'RustronSingleton');
     const payload = JSON.stringify({ argv: process.argv, cwd: process.cwd(), additionalData: additionalData ?? {} });
     const acquired = ops.instanceLock(endpoint, payload);
     if (acquired) {
