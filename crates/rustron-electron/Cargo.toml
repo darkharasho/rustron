@@ -1,0 +1,17 @@
+[package]
+name = "rustron-electron"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Electron's main-process API for Rustron, with no web engine in it"
+
+[[bin]]
+name = "rustron-electron-test"
+path = "src/bin/rustron-electron-test.rs"
+
+[dependencies]
+anyhow = "1"
+rustron-js = { path = "../rustron-js" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", features = ["sync"] }

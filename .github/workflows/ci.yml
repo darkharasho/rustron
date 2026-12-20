@@ -146,6 +146,19 @@ jobs:
           RUSTRON_REQUIRE_NODE: "1"
         run: cargo test -p rustron-js --release
 
+      # rustron-electron (the electron module, tested on a fake UI) is Servo-free too.
+      - name: Test rustron-electron (Linux)
+        if: runner.os == 'Linux'
+        env:
+          RUSTRON_REQUIRE_NODE: "1"
+        run: nice -n 19 cargo test -p rustron-electron --release -j 4
+
+      - name: Test rustron-electron (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUSTRON_REQUIRE_NODE: "1"
+        run: cargo test -p rustron-electron --release
+
       # Node's own tests for the built-ins (tests/node-parallel/list.txt) on rustron-node, which the
       # test step above built.
       - name: Node conformance subset (Linux)
@@ -174,9 +187,9 @@ jobs:
           path: target/release/rustron-node.exe
           if-no-files-found: warn
 
-      # rustron-js was tested above.
+      # rustron-js and rustron-electron were tested above.
       - name: Test
-        run: cargo test --workspace --exclude rustron-js --release  # release: shares one Servo compile with the build step below
+        run: cargo test --workspace --exclude rustron-js --exclude rustron-electron --release  # release: shares one Servo compile with the build step below
 
       # rustron-js builds rustron-node (already built by the steps above).
       - name: Build release

@@ -1,0 +1,167 @@
+//! Runs every `tests/electron/<area>/<name>.js` under `rustron-electron-test` (the fake UI) and
+//! checks stdout against `<name>.out` and the header comments:
+//!
+//! - `// exit: N` the expected exit code (default 0);
+//! - `// stderr-contains: <text>` requires `<text>` in stderr (may repeat);
+//! - `// rustron-only: <reason>` the case has no Electron reference output (its `.out` is written
+//!   by hand); `tools/electron-ref` skips it.
+//!
+//! Files starting with `_` and the `.preload.js`/`.page.js` siblings are not cases. The `.out`
+//! files are Electron 44.8.0's stdout (`tools/electron-ref`). One `#[test]` per area:
+//! `cargo test -p rustron-electron --test electron_suite <area>`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const RUNNER: &str = env!("CARGO_BIN_EXE_rustron-electron-test");
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+macro_rules! areas {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                run_area(stringify!($name));
+            }
+        )*
+    };
+}
+
+areas! {
+    pump,
+}
+
+#[derive(Debug, Default)]
+struct Headers {
+    exit: i32,
+    stderr_contains: Vec<String>,
+}
+
+fn parse_headers(source: &str) -> Headers {
+    let mut headers = Headers::default();
+    for line in source.lines() {
+        let Some(comment) = line.trim().strip_prefix("//") else {
+            break;
+        };
+        let comment = comment.trim();
+        if let Some(code) = comment.strip_prefix("exit:") {
+            headers.exit = code.trim().parse().expect("`// exit:` needs an integer");
+        } else if let Some(text) = comment.strip_prefix("stderr-contains:") {
+            headers.stderr_contains.push(text.trim().to_owned());
+        }
+    }
+    headers
+}
+
+fn area_files(area: &str) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/electron")
+        .join(area);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            p.is_file()
+                && name.ends_with(".js")
+                && !name.starts_with('_')
+                && !name.ends_with(".preload.js")
+                && !name.ends_with(".page.js")
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no cases in {}", dir.display());
+    files
+}
+
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(file: &Path) -> Option<Run> {
+    let mut child = Command::new(RUNNER)
+        .arg(file)
+        .current_dir(file.parent().unwrap())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("running {RUNNER}: {e}"));
+    let pipe = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            r.read_to_end(&mut buf).map(|_| buf).unwrap_or_default()
+        })
+    };
+    let stdout = pipe(Box::new(child.stdout.take().unwrap()));
+    let stderr = pipe(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+    Some(Run {
+        code: status?.code(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
+}
+
+fn run_area(area: &str) {
+    let mut failures = Vec::new();
+    for file in area_files(area) {
+        let headers = parse_headers(&std::fs::read_to_string(&file).unwrap());
+        let out_file = file.with_extension("out");
+        let expected = std::fs::read_to_string(&out_file)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", out_file.display()))
+            .replace("\r\n", "\n");
+        let name = file.display().to_string();
+        let Some(run) = run(&file) else {
+            failures.push(format!("{name}: still running after {TIMEOUT:?}, killed"));
+            continue;
+        };
+        let mut problems = Vec::new();
+        if run.stdout != expected {
+            problems.push(format!(
+                "stdout differs\n--- expected\n{expected}--- actual\n{}---",
+                run.stdout
+            ));
+        }
+        if run.code != Some(headers.exit) {
+            problems.push(format!(
+                "exit code {:?}, expected {}",
+                run.code, headers.exit
+            ));
+        }
+        for text in &headers.stderr_contains {
+            if !run.stderr.contains(text.as_str()) {
+                problems.push(format!("stderr lacks {text:?}"));
+            }
+        }
+        if !problems.is_empty() {
+            failures.push(format!(
+                "{name}:\n{}\n--- stderr\n{}---",
+                problems.join("\n"),
+                run.stderr
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failure(s):\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}

@@ -47,6 +47,8 @@ pub struct Runtime {
     sources: Vec<(&'static str, &'static str)>,
     builtins: Vec<(&'static str, &'static str)>,
     setup: Vec<&'static str>,
+    /// The first path segment (`electron/`) of every extension source.
+    prefixes: Vec<String>,
 }
 
 impl Runtime {
@@ -67,6 +69,7 @@ impl Runtime {
         let mut sources = JS_SOURCES.to_vec();
         let mut builtins = Vec::new();
         let mut setup = Vec::new();
+        let mut prefixes = Vec::new();
         for extension in extensions {
             registry.merge(extension.ops)?;
             for &(path, source) in extension.sources {
@@ -74,6 +77,12 @@ impl Runtime {
                     bail!("extension source {path} is already embedded");
                 }
                 sources.push((path, source));
+                if let Some((first, _)) = path.split_once('/') {
+                    let prefix = format!("{first}/");
+                    if !prefixes.contains(&prefix) {
+                        prefixes.push(prefix);
+                    }
+                }
             }
             builtins.extend_from_slice(extension.builtins);
             setup.extend(extension.setup);
@@ -85,6 +94,7 @@ impl Runtime {
             sources,
             builtins,
             setup,
+            prefixes,
         })
     }
 
@@ -117,6 +127,8 @@ impl Runtime {
             entry.push(("builtins".into(), OpValue::Array(pairs.collect())));
             let setup = self.setup.iter().map(|p| OpValue::String((*p).into()));
             entry.push(("setup".into(), OpValue::Array(setup.collect())));
+            let prefixes = self.prefixes.iter().map(|p| OpValue::String(p.clone()));
+            entry.push(("prefixes".into(), OpValue::Array(prefixes.collect())));
         };
         let mut entry = match entry {
             // The loader resolves the file as Node does (extensions, directories) and reads it.

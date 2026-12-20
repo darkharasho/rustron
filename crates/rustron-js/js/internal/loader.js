@@ -9,6 +9,7 @@
 //                                           mode is 'require' or 'import'
 //   requireBuiltin(name)                  - the exports of js/node/<file>
 //   registerBuiltin(name, file)           - adds a built-in (file is relative to js/)
+//   registerInternalPrefix('ext/')        - lets built-ins require the internal modules under ext/
 //   builtinName(specifier), isBuiltin(name), builtinModules()
 //   Module                                - the CommonJS module class (`require('module')`)
 //   init(options)                         - { sources, internalRequire, internalCached, cwd,
@@ -32,6 +33,7 @@ Object.assign(module.exports, {
   resolve: (specifier, parentPath, mode) => resolution.resolve(specifier, parentPath, mode),
   requireBuiltin,
   registerBuiltin,
+  registerInternalPrefix,
   builtinName,
   isBuiltin,
   builtinModules,
@@ -107,8 +109,16 @@ function registerBuiltin(name, file) {
   BUILTINS[name] = file;
 }
 
+// Extension sources (`electron/app.js`) are internal modules, like `internal/*`, which a built-in
+// reaches by `require('electron/app')`; the prefix is the first path segment.
+const internalPrefixes = new Set(['internal/']);
+
+function registerInternalPrefix(prefix) {
+  internalPrefixes.add(prefix);
+}
+
 function builtinRequire(id) {
-  if (id.startsWith('internal/')) return internalRequire(id);
+  if (internalPrefixes.has(id.slice(0, id.indexOf('/') + 1))) return internalRequire(id);
   if (id.startsWith('vendor/')) return loadBuiltinFile(id, `${id}.js`);
   const name = builtinName(id);
   if (name === null) throw codedError(Error, 'ERR_UNKNOWN_BUILTIN_MODULE', `No such built-in module: ${id}`);

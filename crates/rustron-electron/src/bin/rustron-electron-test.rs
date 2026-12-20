@@ -1,0 +1,33 @@
+//! `rustron-electron-test <main.js> [args…]`: runs a main-process script with the `electron`
+//! module against the fake UI. For `tests/electron`.
+
+use std::process::exit;
+
+use rustron_electron::{channel, fake::FakeUi, run_script, AppSpec};
+
+fn main() {
+    let mut args = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
+    let Some(script) = args.next() else {
+        eprintln!("usage: rustron-electron-test <main.js> [args…]");
+        exit(9);
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let script = cwd.join(script);
+    let spec = AppSpec {
+        app_dir: script.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
+        argv: args.collect(),
+        exec_path: std::env::current_exe().unwrap_or_default(),
+        cwd,
+    };
+    let (port, handle) = channel(Box::new(|| {}));
+    FakeUi::spawn(handle);
+    match run_script(spec, script, port) {
+        Ok(code) => exit(code),
+        Err(err) => {
+            eprintln!("rustron-electron-test: {err:#}");
+            exit(1);
+        }
+    }
+}
