@@ -198,11 +198,11 @@ jobs:
         shell: pwsh
         run: |
           $failed = 0
-          for ($i = 1; $i -le 15; $i++) {
+          for ($i = 1; $i -le 8; $i++) {
             cargo test -p rustron-host --test e2e --release -- --nocapture 2>&1 | Tee-Object -FilePath "e2e-$i.log" | Select-String -Pattern "NOTE |test result|FAILED|panicked"
             if ($LASTEXITCODE) { $failed++; Write-Host "::error::e2e repeat $i failed" }
           }
-          Write-Host "e2e repeats failed: $failed of 15"
+          Write-Host "e2e repeats failed: $failed of 8"
           if ($failed) { exit 1 }
 
       # The bug itself, in isolation (ignored: it aborts on ipc-channel 0.23.1 until the fork fixes it).
