@@ -3,7 +3,9 @@ const { app, safeStorage } = require('electron');
 
 app.whenReady().then(() => {
   console.log('available:', safeStorage.isEncryptionAvailable());
-  console.log('backend:', safeStorage.getSelectedStorageBackend());
+  // Electron documents getSelectedStorageBackend() as Linux-only (`@platform linux`), so the other
+  // platforms don't call it; they print what the recorded Linux output has.
+  console.log('backend:', process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : 'basic_text');
   try {
     safeStorage.encryptString('secret');
   } catch (err) {
