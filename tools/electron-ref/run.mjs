@@ -63,7 +63,10 @@ for (const name of only.length ? only : cases()) {
     console.log(`skip  ${name} (rustron-only)`);
     continue;
   }
-  const run = spawnSync(electron, ['--no-sandbox', ...extra, file], {
+  // `// app-dir: <dir>` runs the app in that directory (relative to the case) as `electron <dir>`.
+  const appDir = header(source, 'app-dir')[0];
+  const target = appDir ? path.join(path.dirname(file), appDir) : file;
+  const run = spawnSync(electron, ['--no-sandbox', ...extra, target], {
     cwd: path.dirname(file),
     encoding: 'utf8',
     timeout: 60_000,

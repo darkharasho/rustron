@@ -21,6 +21,9 @@ pub use protocol::*;
 
 include!(concat!(env!("OUT_DIR"), "/js_sources.rs"));
 
+/// The Electron version this layer follows.
+pub const ELECTRON_VERSION: &str = "44.8.0";
+
 /// What a main process needs to know about the app it runs.
 #[derive(Clone, Debug)]
 pub struct AppSpec {
@@ -36,6 +39,7 @@ pub struct AppSpec {
 pub fn extension() -> Extension {
     let mut registry = OpRegistry::new();
     ops::ui::register(&mut registry);
+    ops::app::register(&mut registry);
     Extension {
         ops: registry,
         sources: JS_SOURCES,
@@ -56,19 +60,30 @@ pub fn run_main_process(spec: AppSpec, port: UiPort) -> anyhow::Result<i32> {
         .and_then(|m| m.as_str())
         .unwrap_or("index.js");
     let entry = spec.app_dir.join(main);
-    run_script(spec, entry, port)
+    run(spec, entry, Some(json), port)
 }
 
-/// Runs `entry` as the main script (what `rustron-electron-test` does with a test file). Returns
-/// the exit code after the app quits.
+/// Runs `entry` as the main script, with no `package.json` (what `electron file.js` does, and
+/// what `rustron-electron-test` does with a test file): the app is named `Electron`. Returns the
+/// exit code after the app quits.
 pub fn run_script(spec: AppSpec, entry: PathBuf, port: UiPort) -> anyhow::Result<i32> {
+    run(spec, entry, None, port)
+}
+
+fn run(
+    spec: AppSpec,
+    entry: PathBuf,
+    manifest: Option<serde_json::Value>,
+    port: UiPort,
+) -> anyhow::Result<i32> {
     let options = RuntimeOptions {
-        argv: spec.argv,
-        exec_path: spec.exec_path,
-        cwd: spec.cwd,
+        argv: spec.argv.clone(),
+        exec_path: spec.exec_path.clone(),
+        cwd: spec.cwd.clone(),
         errors: ErrorPolicy::Electron,
     };
     let mut runtime = Runtime::with_extensions(options, vec![extension()])?;
     ops::ui::install(&mut runtime, port);
+    runtime.put_state(ops::app::AppInfo { spec, manifest });
     runtime.run_main(MainEntry::File(entry))
 }

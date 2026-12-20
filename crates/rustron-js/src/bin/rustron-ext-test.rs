@@ -1,6 +1,9 @@
 //! `rustron-ext-test <file> [args…]`: `rustron-node` with a test extension (one sync op, one
 //! built-in module, `rustron-test-ext`) and Electron's error policy. For `tests/js/extension`.
 
+// `OpError` mirrors Node's error fields by design; ops return it by value.
+#![allow(clippy::result_large_err)]
+
 use std::process::exit;
 
 use rustron_js::{ErrorPolicy, Extension, MainEntry, OpRegistry, OpValue, Runtime, RuntimeOptions};

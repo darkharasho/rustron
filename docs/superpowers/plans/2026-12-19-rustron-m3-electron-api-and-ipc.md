@@ -126,6 +126,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 5: Run the `extension` area and the whole suite** (`cargo test -p rustron-js`). Expected: PASS, M2's cases unchanged.
 - [ ] **Step 6: Commit.** `feat(js): extensions and the Electron error policy`.
 
+> **As built (2026-12-19).** Electron 44.8.0's reference runs: an uncaught exception goes to a default `'uncaughtException'` listener (`listenerCount` is never 0) that calls `dialog.showErrorBox`, which blocks under a real Electron, so the `errors/*` cases replace it with a no-op; the process goes on. An unhandled rejection is **not** an uncaught exception: Electron runs Node's `--unhandled-rejections=warn` (two `UnhandledPromiseRejectionWarning`s on stderr, no dialog). `ErrorPolicy::Electron` does exactly that. The `extension` area runs on a new test-only bin, `rustron-ext-test` (test extension + Electron policy), not `rustron-node`. Also added: `OpState::put_extra/extra/take_extra` and `Runtime::put_state` (typed state for extension ops), `OpRegistry::merge`, and `registerInternalPrefix` so a built-in can `require('electron/app')` (extension sources are internal modules named by their first path segment). `// rustron-only: <reason>` headers are accepted by `js_suite`. Local builds need `LIBRARY_PATH` to hold a `libstdc++.so` symlink on this machine (`~/.cache/rustron-libs`; Bazzite ships no dev link).
+
 ### Task 2: `rustron-electron`: protocol, event pump and the fake UI
 
 **Files:**
@@ -149,6 +151,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 5: Check the crate is Servo-free.** `cargo tree -p rustron-electron | grep -c servo` → `0`.
 - [ ] **Step 6: Commit.** `feat(electron): rustron-electron crate, UI protocol and fake UI`.
 
+> **As built.** `UiCommand`/`UiEvent` are `serde` enums (`#[serde(tag = "type")]`) converted through a JSON tree (`protocol.rs`); bytes in a `protocolResponse` travel as arrays of numbers there, which Task 10 may replace if it shows in the IPC numbers. `_harness.js` inlines the page script in a `data:` URL, so the page needs no file or origin of its own. `run_main_process` (reads `package.json`) and `run_script` (a lone script, app named `Electron`, as `electron file.js`) both exist. A case may carry `// app-dir: <dir>` to run as `electron <dir>` (a fixture app whose `main` is the case); `tools/electron-ref` and `electron_suite` both honour it. Minimal `app.js` (ready, exit) lived here; Task 3 grew it.
+
 ### Task 3: `app`
 
 **Files:**
@@ -168,6 +172,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 3: Implement `app.js` and `ops/app.rs`** (paths, `package.json` reading, locale from `LANG`/`GetUserDefaultLocaleName`).
 - [ ] **Step 4: Run the `app` area.** Expected: PASS.
 - [ ] **Step 5: Commit.** `feat(electron): app lifecycle, paths and metadata`.
+
+> **As built.** Plan corrections from the Electron 44.8.0 runs: (1) `quit-order` has **no window** here (`BrowserWindow` is Task 6); the window-closing variant moves to Task 6 as `window/quit-last-window.js`. (2) Electron emits the process `exit` event **before** the app `quit` event (`will-quit`, `process exit 0`, `quit 0`); `app.js` does the same. (3) Name, version and `userData` come from `package.json` only in app-directory mode (`electron <dir>`); `electron file.js` gives name `Electron` and version `44.8.0`. `app/paths` and `app/process` therefore use `// app-dir:` fixtures. (4) `process.argv` in Electron carries switches (`--no-sandbox`); Rustron's is `[execPath, app_dir, ...args]` as planned; the tests don't print it. (5) `getPath('temp')` honours `TMPDIR`. Added `app/quit-prevented` and `app/exit-no-events`.
 
 ### Task 4: The IPC codec
 

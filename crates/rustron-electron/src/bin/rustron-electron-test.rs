@@ -1,9 +1,10 @@
-//! `rustron-electron-test <main.js> [args…]`: runs a main-process script with the `electron`
-//! module against the fake UI. For `tests/electron`.
+//! `rustron-electron-test <main.js | app-dir> [args…]`: runs a main-process script, or the app in
+//! a directory (its `package.json` `main`), with the `electron` module against the fake UI. For
+//! `tests/electron`.
 
 use std::process::exit;
 
-use rustron_electron::{channel, fake::FakeUi, run_script, AppSpec};
+use rustron_electron::{channel, fake::FakeUi, run_main_process, run_script, AppSpec};
 
 fn main() {
     let mut args = std::env::args_os()
@@ -14,16 +15,26 @@ fn main() {
         exit(9);
     };
     let cwd = std::env::current_dir().unwrap_or_default();
-    let script = cwd.join(script);
+    let target = cwd.join(script);
+    let is_dir = target.is_dir();
     let spec = AppSpec {
-        app_dir: script.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
+        app_dir: if is_dir {
+            target.clone()
+        } else {
+            target.parent().map(|p| p.to_path_buf()).unwrap_or_default()
+        },
         argv: args.collect(),
         exec_path: std::env::current_exe().unwrap_or_default(),
         cwd,
     };
     let (port, handle) = channel(Box::new(|| {}));
     FakeUi::spawn(handle);
-    match run_script(spec, script, port) {
+    let result = if is_dir {
+        run_main_process(spec, port)
+    } else {
+        run_script(spec, target, port)
+    };
+    match result {
         Ok(code) => exit(code),
         Err(err) => {
             eprintln!("rustron-electron-test: {err:#}");

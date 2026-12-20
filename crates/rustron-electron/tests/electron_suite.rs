@@ -2,6 +2,8 @@
 //! checks stdout against `<name>.out` and the header comments:
 //!
 //! - `// exit: N` the expected exit code (default 0);
+//! - `// app-dir: <dir>` runs the app in that directory (next to the case) instead of the file,
+//!   as `electron <dir>` does;
 //! - `// stderr-contains: <text>` requires `<text>` in stderr (may repeat);
 //! - `// rustron-only: <reason>` the case has no Electron reference output (its `.out` is written
 //!   by hand); `tools/electron-ref` skips it.
@@ -31,12 +33,14 @@ macro_rules! areas {
 
 areas! {
     pump,
+    app,
 }
 
 #[derive(Debug, Default)]
 struct Headers {
     exit: i32,
     stderr_contains: Vec<String>,
+    app_dir: Option<String>,
 }
 
 fn parse_headers(source: &str) -> Headers {
@@ -48,6 +52,8 @@ fn parse_headers(source: &str) -> Headers {
         let comment = comment.trim();
         if let Some(code) = comment.strip_prefix("exit:") {
             headers.exit = code.trim().parse().expect("`// exit:` needs an integer");
+        } else if let Some(dir) = comment.strip_prefix("app-dir:") {
+            headers.app_dir = Some(dir.trim().to_owned());
         } else if let Some(text) = comment.strip_prefix("stderr-contains:") {
             headers.stderr_contains.push(text.trim().to_owned());
         }
@@ -82,9 +88,13 @@ struct Run {
     stderr: String,
 }
 
-fn run(file: &Path) -> Option<Run> {
+fn run(file: &Path, headers: &Headers) -> Option<Run> {
+    let target = match &headers.app_dir {
+        Some(dir) => file.parent().unwrap().join(dir),
+        None => file.to_path_buf(),
+    };
     let mut child = Command::new(RUNNER)
-        .arg(file)
+        .arg(target)
         .current_dir(file.parent().unwrap())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -128,7 +138,7 @@ fn run_area(area: &str) {
             .unwrap_or_else(|e| panic!("reading {}: {e}", out_file.display()))
             .replace("\r\n", "\n");
         let name = file.display().to_string();
-        let Some(run) = run(&file) else {
+        let Some(run) = run(&file, &headers) else {
             failures.push(format!("{name}: still running after {TIMEOUT:?}, killed"));
             continue;
         };
