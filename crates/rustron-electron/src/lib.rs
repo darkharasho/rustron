@@ -10,6 +10,7 @@ pub mod fake;
 mod ops;
 mod port;
 mod protocol;
+mod renderer;
 
 use std::path::PathBuf;
 
@@ -18,6 +19,7 @@ use rustron_js::{ErrorPolicy, Extension, MainEntry, OpRegistry, Runtime, Runtime
 
 pub use port::{channel, UiHandle, UiPort};
 pub use protocol::*;
+pub use renderer::{deliver_script, renderer_user_script, transport_text, RendererConfig};
 
 include!(concat!(env!("OUT_DIR"), "/js_sources.rs"));
 

@@ -224,6 +224,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 4: Run both areas.** Expected: PASS.
 - [ ] **Step 5: Commit.** `feat(electron): renderer runtime, contextBridge and IPC`.
 
+> **As built.** `renderer_user_script` bundles `shared/codec`, `renderer/{emitter,ipc_renderer,context_bridge,preload_require,runtime}` and the preload (as a function body) in one IIFE with a mini `require`; `arch`, `versions` and `preloadPath` come from the config it builds. `transport_text(message, nonce)` and `deliver_script(nonce, text)` are public for the host. The fake renderer is a second `Runtime` per page (`fake/renderer.rs`, `js/fake/renderer_setup.js`): it removes `process`, `Buffer` and `global` from the page, runs the user script and the page's inline `<script>`s (from a `data:text/html` URL), then emits `DomReady`, `DidFinishLoad`, `FirstFrame`. `ipcSend` payloads for a web contents with no page yet are queued and delivered first. Deviation: Task 5's tests need windows, so a minimal `browser_window.js`/`web_contents.js` (creation, `loadURL`, `send`, statics, `console-message`, load events) landed here; Task 6 completes them. `ipc/sender-frame.page.js` waits 200 ms (the earlier version raced the main script's `win` assignment, and Electron failed it too). `preload/expose` also prints `Object.isFrozen`. Local builds need `LIBRARY_PATH=~/.cache/rustron-libs`.
+
 ### Task 6: `BrowserWindow` and `webContents`
 
 **Files:**

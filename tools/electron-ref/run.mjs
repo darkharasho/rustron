@@ -70,7 +70,7 @@ for (const name of only.length ? only : cases()) {
     cwd: path.dirname(file),
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, ELECTRON_ENABLE_LOGGING: '', ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
+    env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
   });
   const stdout = (run.stdout ?? '').replace(/\r\n/g, '\n');
   const wantExit = Number(header(source, 'exit')[0] ?? 0);

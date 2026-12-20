@@ -1,13 +1,26 @@
 use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
+use std::path::PathBuf;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::renderer::{self, Boot, Renderer};
 use crate::port::UiHandle;
 use crate::protocol::{Bounds, UiCommand, UiEvent, WindowOp};
+use crate::{renderer_user_script, RendererConfig};
 
 /// The fake UI, running on its own thread until `quit` or until the JS side drops its port.
 pub struct FakeUi;
+
+/// One web contents: its preload, its page (when it has one) and what waits for it.
+struct Contents {
+    preload: Option<String>,
+    renderer: Option<Renderer>,
+    /// `ipcSend` payloads that arrived before the page's runtime existed, oldest first.
+    queue: Vec<String>,
+}
 
 #[derive(Clone)]
 struct Window {
@@ -27,6 +40,7 @@ impl FakeUi {
 
 fn run(handle: UiHandle) {
     let mut windows: HashMap<u32, Window> = HashMap::new();
+    let mut contents: HashMap<u32, Contents> = HashMap::new();
     while let Ok(command) = handle.commands.recv() {
         let events = match command {
             UiCommand::Start {} => vec![UiEvent::Ready {}],
@@ -34,8 +48,16 @@ fn run(handle: UiHandle) {
                 id,
                 web_contents_id,
                 options,
-                ..
+                preload,
             } => {
+                contents.insert(
+                    web_contents_id,
+                    Contents {
+                        preload,
+                        renderer: None,
+                        queue: Vec::new(),
+                    },
+                );
                 let number = |key: &str, default: i64| {
                     options.get(key).and_then(Value::as_i64).unwrap_or(default) as i32
                 };
@@ -54,13 +76,61 @@ fn run(handle: UiHandle) {
                 vec![state]
             }
             UiCommand::LoadUrl {
-                web_contents_id, ..
-            } => vec![
-                UiEvent::DidStartLoading { web_contents_id },
-                UiEvent::DomReady { web_contents_id },
-                UiEvent::DidFinishLoad { web_contents_id },
-                UiEvent::FirstFrame { web_contents_id },
-            ],
+                web_contents_id,
+                url,
+            } => {
+                let mut events = vec![UiEvent::DidStartLoading { web_contents_id }];
+                let page = data_url_html(&url);
+                match (contents.get_mut(&web_contents_id), page) {
+                    (Some(c), Some(html)) => {
+                        // A new page replaces the old one.
+                        if let Some(old) = c.renderer.take() {
+                            finish(old);
+                        }
+                        let preload = c.preload.as_deref().and_then(read_preload);
+                        let nonce = nonce();
+                        let boot = Boot {
+                            web_contents_id,
+                            user_script: renderer_user_script(&RendererConfig {
+                                nonce: nonce.clone(),
+                                web_contents_id,
+                                preload,
+                                platform: platform(),
+                            }),
+                            nonce,
+                            page_scripts: scripts_of(&html),
+                            title: title_of(&html),
+                        };
+                        let page = renderer::spawn(boot, handle.events.clone());
+                        // What was sent before the runtime existed is delivered first, in order.
+                        for payload in c.queue.drain(..) {
+                            let _ = page.deliveries.send(payload);
+                        }
+                        c.renderer = Some(page);
+                        // The page itself sends DomReady, DidFinishLoad and FirstFrame.
+                    }
+                    _ => events.extend([
+                        UiEvent::DomReady { web_contents_id },
+                        UiEvent::DidFinishLoad { web_contents_id },
+                        UiEvent::FirstFrame { web_contents_id },
+                    ]),
+                }
+                events
+            }
+            UiCommand::IpcSend {
+                web_contents_id,
+                payload,
+            } => {
+                if let Some(c) = contents.get_mut(&web_contents_id) {
+                    match &c.renderer {
+                        Some(page) => {
+                            let _ = page.deliveries.send(payload);
+                        }
+                        None => c.queue.push(payload),
+                    }
+                }
+                Vec::new()
+            }
             UiCommand::WindowOp { id, op } => match (windows.get_mut(&id), op) {
                 (Some(window), WindowOp::Show) => {
                     window.visible = true;
@@ -81,7 +151,105 @@ fn run(handle: UiHandle) {
             }
         }
     }
+    for c in contents.into_values() {
+        if let Some(page) = c.renderer {
+            finish(page);
+        }
+    }
     // Dropping `handle` closes the event channel: the JS pump ends.
+}
+
+/// Ends a page: closes its delivery channel and waits (briefly) for its thread.
+fn finish(page: Renderer) {
+    drop(page.deliveries);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !page.thread.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if page.thread.is_finished() {
+        let _ = page.thread.join();
+    }
+}
+
+fn platform() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+fn nonce() -> String {
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u8(1);
+    format!("{:016x}", hasher.finish())
+}
+
+fn read_preload(path: &str) -> Option<(PathBuf, String)> {
+    match std::fs::read_to_string(path) {
+        Ok(source) => Some((PathBuf::from(path), source)),
+        Err(err) => {
+            eprintln!("Unable to load preload script: {path}: {err}");
+            None
+        }
+    }
+}
+
+/// The HTML of a `data:text/html` URL.
+fn data_url_html(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, body) = rest.split_once(',')?;
+    if !meta.starts_with("text/html") {
+        return None;
+    }
+    if meta.ends_with(";base64") {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The bodies of the page's inline `<script>` elements, in order.
+fn scripts_of(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut scripts = Vec::new();
+    let mut at = 0;
+    while let Some(open) = lower[at..].find("<script") {
+        let start = at + open;
+        let Some(gt) = lower[start..].find('>') else {
+            break;
+        };
+        let body = start + gt + 1;
+        let Some(close) = lower[body..].find("</script") else {
+            break;
+        };
+        scripts.push(html[body..body + close].to_owned());
+        at = body + close + 1;
+    }
+    scripts
+}
+
+fn title_of(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let start = lower.find("<title>")? + "<title>".len();
+    let end = lower[start..].find("</title>")? + start;
+    Some(html[start..end].to_owned())
 }
 
 fn state_of(id: u32, window: &Window) -> UiEvent {

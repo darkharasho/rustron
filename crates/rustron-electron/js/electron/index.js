@@ -3,6 +3,8 @@
 
 const lazy = {
   app: () => require('electron/app').app,
+  ipcMain: () => require('electron/ipc_main').ipcMain,
+  BrowserWindow: () => require('electron/browser_window').BrowserWindow,
 };
 
 for (const name of Object.keys(lazy)) {

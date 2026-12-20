@@ -34,6 +34,8 @@ macro_rules! areas {
 areas! {
     pump,
     app,
+    ipc,
+    preload,
 }
 
 #[derive(Debug, Default)]

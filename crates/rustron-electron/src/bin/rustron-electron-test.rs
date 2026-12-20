@@ -28,12 +28,14 @@ fn main() {
         cwd,
     };
     let (port, handle) = channel(Box::new(|| {}));
-    FakeUi::spawn(handle);
+    let ui = FakeUi::spawn(handle);
     let result = if is_dir {
         run_main_process(spec, port)
     } else {
         run_script(spec, target, port)
     };
+    // The fake UI ends its pages (and their JS engines) before the process exits.
+    let _ = ui.join();
     match result {
         Ok(code) => exit(code),
         Err(err) => {
