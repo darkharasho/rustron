@@ -9,6 +9,11 @@ description = "Node-style main-process JavaScript on SpiderMonkey for Rustron"
 name = "rustron-node"
 path = "src/bin/rustron-node.rs"
 
+# Test-only: rustron-node with a test extension and Electron's error policy.
+[[bin]]
+name = "rustron-ext-test"
+path = "src/bin/rustron-ext-test.rs"
+
 [dependencies]
 anyhow = "1"
 # fetch: response bodies as reqwest yields them.

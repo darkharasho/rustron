@@ -216,6 +216,8 @@ pub struct OpState {
     pub(crate) handles: Handles,
     pub(crate) timers: timers::Timers,
     pub(crate) fetch_clients: fetch::Clients,
+    /// State an extension's ops share, one value per type.
+    extras: HashMap<std::any::TypeId, Box<dyn Any>>,
 }
 
 impl OpState {
@@ -227,7 +229,30 @@ impl OpState {
             handles: Handles::default(),
             timers: timers::Timers::default(),
             fetch_clients: fetch::Clients::default(),
+            extras: HashMap::new(),
         }
+    }
+
+    /// Stores `value` for extension ops, replacing any earlier value of the same type.
+    pub fn put_extra<T: 'static>(&mut self, value: T) {
+        self.extras
+            .insert(std::any::TypeId::of::<T>(), Box::new(value));
+    }
+
+    /// The stored value of type `T`, if any.
+    pub fn extra<T: 'static>(&mut self) -> Option<&mut T> {
+        self.extras
+            .get_mut(&std::any::TypeId::of::<T>())?
+            .downcast_mut()
+    }
+
+    /// Removes and returns the stored value of type `T`.
+    pub fn take_extra<T: 'static>(&mut self) -> Option<T> {
+        self.extras
+            .remove(&std::any::TypeId::of::<T>())?
+            .downcast()
+            .ok()
+            .map(|b| *b)
     }
 
     /// A new ref'd handle. Ids start at 1 and are never reused.
@@ -348,6 +373,31 @@ impl OpRegistry {
         assert!(!taken, "op {name} registered twice");
     }
 
+    /// An empty registry.
+    pub fn new() -> OpRegistry {
+        OpRegistry::default()
+    }
+
+    /// Adds every op of `other`. A name that is already taken is an error.
+    pub fn merge(&mut self, other: OpRegistry) -> anyhow::Result<()> {
+        for (name, _) in &other.sync {
+            self.ensure_free(name)?;
+        }
+        for (name, _, _) in &other.async_ {
+            self.ensure_free(name)?;
+        }
+        self.sync.extend(other.sync);
+        self.async_.extend(other.async_);
+        Ok(())
+    }
+
+    fn ensure_free(&self, name: &str) -> anyhow::Result<()> {
+        let taken = self.sync.iter().any(|(n, _)| *n == name)
+            || self.async_.iter().any(|(n, _, _)| *n == name);
+        anyhow::ensure!(!taken, "op {name} registered twice");
+        Ok(())
+    }
+
     pub(crate) fn sync_ops(&self) -> &[(&'static str, SyncOp)] {
         &self.sync
     }
@@ -435,6 +485,7 @@ mod tests {
             argv: vec![],
             exec_path: "x".into(),
             cwd: ".".into(),
+            errors: Default::default(),
         };
         let mut state = OpState::new(options);
         assert!(!state.handles.any_refed());

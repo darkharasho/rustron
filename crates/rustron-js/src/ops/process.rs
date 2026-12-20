@@ -27,6 +27,7 @@ pub(super) fn register(registry: &mut OpRegistry) {
     registry.sync("processRss", rss);
     registry.sync("ttySize", tty_size);
     registry.sync("envGet", env_get);
+    registry.sync("errorPolicy", error_policy);
     registry.sync("envSet", env_set);
     registry.sync("envDelete", env_delete);
     registry.sync("envKeys", env_keys);
@@ -163,6 +164,17 @@ fn key_arg(args: &[OpValue]) -> Result<&str, OpError> {
             "The environment key must be a string",
         )),
     }
+}
+
+/// `'node'` or `'electron'`: what an uncaught exception or unhandled rejection does.
+fn error_policy(state: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
+    Ok(OpValue::String(
+        match state.options.errors {
+            crate::ErrorPolicy::Node => "node",
+            crate::ErrorPolicy::Electron => "electron",
+        }
+        .into(),
+    ))
 }
 
 fn env_get(_: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
@@ -352,6 +364,7 @@ mod tests {
             argv: vec!["a".into()],
             exec_path: "/bin/x".into(),
             cwd: ".".into(),
+            errors: Default::default(),
         })
     }
 

@@ -169,6 +169,7 @@ mod tests {
             argv: vec![],
             exec_path: "x".into(),
             cwd: ".".into(),
+            errors: Default::default(),
         })
     }
 

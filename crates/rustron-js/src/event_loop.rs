@@ -324,6 +324,7 @@ mod tests {
             argv: vec![],
             exec_path: "x".into(),
             cwd: ".".into(),
+            errors: Default::default(),
         };
         let mut engine = Engine::new(registry, OpState::new(options)).unwrap();
         let source = format!("(ops) => ({{ main() {{ {main} }} }})");

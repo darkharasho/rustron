@@ -313,7 +313,10 @@ mod tests {
             assert_eq!(known(code).code, code);
         }
         let dns = known("ENOTFOUND");
-        assert_eq!((dns.errno, dns.message.as_str()), (-3008, "unknown node or service"));
+        assert_eq!(
+            (dns.errno, dns.message.as_str()),
+            (-3008, "unknown node or service")
+        );
     }
 
     #[cfg(unix)]

@@ -8,7 +8,10 @@
 
 mod engine;
 mod event_loop;
+mod extension;
 pub mod ops;
+
+pub use extension::{ErrorPolicy, Extension};
 
 use std::path::{Component, Path, PathBuf};
 
@@ -28,6 +31,8 @@ pub struct RuntimeOptions {
     pub argv: Vec<String>,
     pub exec_path: PathBuf,
     pub cwd: PathBuf,
+    /// What an uncaught exception or unhandled rejection does. Default: Node's.
+    pub errors: ErrorPolicy,
 }
 
 pub enum MainEntry {
@@ -38,14 +43,54 @@ pub enum MainEntry {
 pub struct Runtime {
     engine: engine::Engine,
     cwd: PathBuf,
+    /// The embedded sources plus every extension's.
+    sources: Vec<(&'static str, &'static str)>,
+    builtins: Vec<(&'static str, &'static str)>,
+    setup: Vec<&'static str>,
 }
 
 impl Runtime {
     pub fn new(options: RuntimeOptions) -> anyhow::Result<Runtime> {
+        Runtime::with_extensions(options, Vec::new())
+    }
+
+    /// A runtime with `extensions` added: their ops merged into the built-in ones (a name clash
+    /// is an error), their sources embedded and their built-ins and setup scripts registered
+    /// when the main script starts.
+    pub fn with_extensions(
+        options: RuntimeOptions,
+        extensions: Vec<Extension>,
+    ) -> anyhow::Result<Runtime> {
         let cwd = options.cwd.clone();
         let state = OpState::new(options);
-        let engine = engine::Engine::new(OpRegistry::builtin(), state)?;
-        Ok(Runtime { engine, cwd })
+        let mut registry = OpRegistry::builtin();
+        let mut sources = JS_SOURCES.to_vec();
+        let mut builtins = Vec::new();
+        let mut setup = Vec::new();
+        for extension in extensions {
+            registry.merge(extension.ops)?;
+            for &(path, source) in extension.sources {
+                if sources.iter().any(|(p, _)| *p == path) {
+                    bail!("extension source {path} is already embedded");
+                }
+                sources.push((path, source));
+            }
+            builtins.extend_from_slice(extension.builtins);
+            setup.extend(extension.setup);
+        }
+        let engine = engine::Engine::new(registry, state)?;
+        Ok(Runtime {
+            engine,
+            cwd,
+            sources,
+            builtins,
+            setup,
+        })
+    }
+
+    /// Puts a value where extension ops can reach it (`OpState::extra`), before `run_main`.
+    pub fn put_state<T: 'static>(&mut self, value: T) {
+        self.engine.state().borrow_mut().put_extra(value);
     }
 
     /// Runs the main script, then the event loop until nothing keeps it alive, and returns the
@@ -62,7 +107,18 @@ impl Runtime {
     pub fn run_main(&mut self, entry: MainEntry) -> anyhow::Result<i32> {
         let cwd = OpValue::String(self.cwd.to_string_lossy().into_owned());
         let windows = OpValue::Bool(cfg!(windows));
-        let entry = match entry {
+        let extra = |entry: &mut Vec<(String, OpValue)>| {
+            let pairs = self.builtins.iter().map(|(name, file)| {
+                OpValue::Array(vec![
+                    OpValue::String((*name).into()),
+                    OpValue::String((*file).into()),
+                ])
+            });
+            entry.push(("builtins".into(), OpValue::Array(pairs.collect())));
+            let setup = self.setup.iter().map(|p| OpValue::String((*p).into()));
+            entry.push(("setup".into(), OpValue::Array(setup.collect())));
+        };
+        let mut entry = match entry {
             // The loader resolves the file as Node does (extensions, directories) and reads it.
             MainEntry::File(path) => OpValue::Object(vec![
                 ("kind".into(), OpValue::String("file".into())),
@@ -80,9 +136,13 @@ impl Runtime {
                 ("windows".into(), windows),
             ]),
         };
+        if let OpValue::Object(fields) = &mut entry {
+            extra(fields);
+        }
         let engine = &mut self.engine;
+        let sources = &self.sources;
         let run = || -> Result<OpValue, engine::JsError> {
-            engine.bootstrap(source_of(BOOTSTRAP), "node:internal/bootstrap", JS_SOURCES)?;
+            engine.bootstrap(source_of(BOOTSTRAP), "node:internal/bootstrap", sources)?;
             engine.call_hook("runMain", entry)?;
             engine.checkpoint()?;
             loop {

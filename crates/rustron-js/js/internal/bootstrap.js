@@ -4,7 +4,7 @@
 //             (src/engine/modules.rs);
 //   sources - every embedded file under js/, keyed by path (`internal/console.js`).
 // It returns the hooks the runtime calls:
-//   runMain({ kind, filename, source, cwd, windows })
+//   runMain({ kind, filename, source, cwd, windows, builtins, setup })
 //                                            - runs the main script (`kind` 'file') or `-e` code
 //                                              (`kind` 'eval'); `windows` says whether paths are
 //                                              Windows paths;
@@ -181,8 +181,11 @@
   // Node's --expose-gc, for tests: a full GC.
   if (ops.envGet('RUSTRON_EXPOSE_GC') === '1') defineValue('gc', ops.gc, false);
 
-  function runMain({ kind, filename, source, cwd, windows }) {
+  function runMain({ kind, filename, source, cwd, windows, builtins, setup }) {
     loader.init({ sources, internalRequire, internalCached: (id) => cache.get(id), cwd, windows });
+    // Extensions (src/extension.rs): their built-in modules, then their setup scripts.
+    if (builtins) for (const [name, file] of builtins) loader.registerBuiltin(name, file);
+    if (setup) for (const path of setup) internalRequire(path.replace(/\.js$/, ''));
     if (kind === 'eval') {
       loader.runEval(source);
     } else {

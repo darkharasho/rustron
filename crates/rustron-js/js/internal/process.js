@@ -266,11 +266,67 @@ function processRejections() {
       triggerUncaughtException(err, false);
       continue;
     }
-    if (!handled) {
+    if (!handled && electronErrors) {
+      warnUnhandledRejection(reason);
+    } else if (!handled) {
       triggerUncaughtException(isErrorLike(reason) ? reason : new UnhandledPromiseRejection(reason), true);
     }
   }
   return rejected.length > 0;
+}
+
+// --- Electron's error policy (ErrorPolicy::Electron) ------------------------------------------
+
+const electronErrors = ops.errorPolicy() === 'electron';
+let rejectionId = 0;
+
+// Node's `--unhandled-rejections=warn`, which Electron runs with: two warnings, the reason and
+// then the generic text.
+function warnUnhandledRejection(reason) {
+  rejectionId++;
+  try {
+    process.emitWarning(isErrorLike(reason) ? reason.stack : describeError(reason), 'UnhandledPromiseRejectionWarning');
+  } catch {
+    // A reason that cannot be printed is skipped, as Node does.
+  }
+  const warning = new Error(
+    'Unhandled promise rejection. This error originated either by throwing inside of an async function ' +
+      'without a catch block, or by rejecting a promise which was not handled with .catch(). To terminate ' +
+      'the node process on unhandled promise rejection, use the CLI flag `--unhandled-rejections=strict` ' +
+      `(see https://nodejs.org/api/cli.html#cli_unhandled_rejections_mode). (rejection id: ${rejectionId})`,
+  );
+  warning.name = 'UnhandledPromiseRejectionWarning';
+  process.emitWarning(warning);
+}
+
+function describeError(value) {
+  try {
+    return String(value);
+  } catch {
+    return typeof value;
+  }
+}
+
+// Electron's lib/browser/init.ts: a default 'uncaughtException' listener (so the count is never 0)
+// that shows an error box unless the app added its own listener.
+function showErrorBox(title, content) {
+  const loader = require('internal/loader');
+  if (loader.builtinName('electron') !== null) {
+    const electron = loader.requireBuiltin('electron');
+    if (electron.dialog && typeof electron.dialog.showErrorBox === 'function') {
+      electron.dialog.showErrorBox(title, content);
+      return;
+    }
+  }
+  ops.writeStdio(2, `${title}\n${content}\n`);
+}
+
+if (electronErrors) {
+  process.on('uncaughtException', function electronDefaultUncaughtException(error) {
+    if (process.listenerCount('uncaughtException') > 1) return;
+    const stack = error ? error.stack || `${error.name}: ${error.message}` : `Error: ${error}`;
+    showErrorBox('A JavaScript error occurred in the main process', `Uncaught Exception:\n${stack}`);
+  });
 }
 
 // --- Uncaught exceptions and exit -----------------------------------------------------------

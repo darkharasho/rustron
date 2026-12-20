@@ -3,7 +3,7 @@
 //!
 //! - `// exit: N` sets the expected exit code (default 0);
 //! - `// stderr-contains: <text>` requires `<text>` in stderr (may repeat);
-//! - `// rustron-only` skips the Node comparison (for tests of internals).
+//! - `// rustron-only` (or `// rustron-only: <reason>`) skips the Node comparison (for tests of internals).
 //!
 //! Headers are the leading `//` comment lines of the file. Unless a file is `rustron-only`, the same
 //! checks also run against `node` when it is Node v24.22.3, so the `.out` files stay Node's output.
@@ -27,6 +27,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const RUSTRON_NODE: &str = env!("CARGO_BIN_EXE_rustron-node");
+/// `rustron-node` with the test extension and Electron's error policy: runs the `extension` area.
+const RUSTRON_EXT_TEST: &str = env!("CARGO_BIN_EXE_rustron-ext-test");
 /// How long one test file may run.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -58,6 +60,7 @@ js_areas! {
     stream,
     fetch,
     net,
+    extension,
 }
 
 #[derive(Debug, Default)]
@@ -78,7 +81,7 @@ fn parse_headers(source: &str) -> Headers {
             headers.exit = code.trim().parse().expect("`// exit:` needs an integer");
         } else if let Some(text) = comment.strip_prefix("stderr-contains:") {
             headers.stderr_contains.push(text.trim().to_owned());
-        } else if comment == "rustron-only" {
+        } else if comment == "rustron-only" || comment.starts_with("rustron-only:") {
             headers.rustron_only = true;
         }
     }
@@ -232,7 +235,12 @@ fn run_area(area: &str) {
         let expected = std::fs::read_to_string(&out_file)
             .unwrap_or_else(|e| panic!("reading {}: {e}", out_file.display()))
             .replace("\r\n", "\n");
-        check(RUSTRON_NODE, &file, &headers, &expected, &mut failures);
+        let program = if area == "extension" {
+            RUSTRON_EXT_TEST
+        } else {
+            RUSTRON_NODE
+        };
+        check(program, &file, &headers, &expected, &mut failures);
         if !headers.rustron_only {
             if let Some(node) = reference_node() {
                 check(node, &file, &headers, &expected, &mut failures);

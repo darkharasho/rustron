@@ -40,6 +40,7 @@ fn main() {
         argv: args.collect(),
         exec_path: std::env::current_exe().unwrap_or_default(),
         cwd: std::env::current_dir().unwrap_or_default(),
+        errors: Default::default(),
     };
     let code = Runtime::new(options).and_then(|mut runtime| runtime.run_main(entry));
     match code {

@@ -47,6 +47,7 @@ fn run(bootstrap: &str, arg: OpValue) -> Result<OpValue, JsError> {
         argv: vec![],
         exec_path: "x".into(),
         cwd: ".".into(),
+        errors: Default::default(),
     };
     let mut engine = Engine::new(registry, OpState::new(options)).unwrap();
     let source = format!("(ops, sources) => ({{ main: ({bootstrap})(ops, sources) }})");
@@ -230,7 +231,10 @@ fn compile_function_names_the_file() {
         panic!()
     };
     // The engine writes V8's form: `Error` then `    at virtual.js:1:…`.
-    assert!(stack.starts_with("Error\n    at virtual.js:1:"), "stack: {stack}");
+    assert!(
+        stack.starts_with("Error\n    at virtual.js:1:"),
+        "stack: {stack}"
+    );
 }
 
 #[test]
@@ -352,6 +356,7 @@ fn modules_load_link_and_evaluate() {
         argv: vec![],
         exec_path: "x".into(),
         cwd: ".".into(),
+        errors: Default::default(),
     };
     let mut engine = Engine::new(OpRegistry::default(), OpState::new(options)).unwrap();
     engine
@@ -430,6 +435,7 @@ fn terminate_in_a_promise_job_stops_the_checkpoint() {
             argv: vec![],
             exec_path: "x".into(),
             cwd: ".".into(),
+            errors: Default::default(),
         }),
     )
     .unwrap();
