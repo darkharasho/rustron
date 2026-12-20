@@ -34,6 +34,9 @@ pub(super) struct Renderer {
 struct Link {
     boot: Boot,
     events: UnboundedSender<UiEvent>,
+    /// The next `requestId` for a navigation or `window.open` (the UI's answers are not awaited:
+    /// the fake page never leaves its `data:` URL).
+    next_request: u32,
 }
 
 struct Incoming(UnboundedReceiver<String>);
@@ -50,7 +53,11 @@ pub(super) fn spawn(boot: Boot, events: UnboundedSender<UiEvent>) -> Renderer {
                 errors: ErrorPolicy::Electron,
             };
             let result = Runtime::with_extensions(options, vec![extension()]).and_then(|mut rt| {
-                rt.put_state(Link { boot, events });
+                rt.put_state(Link {
+                    boot,
+                    events,
+                    next_request: 1,
+                });
                 rt.put_state(Incoming(rx));
                 rt.run_main(MainEntry::Eval(String::new()))
             });
@@ -70,6 +77,9 @@ fn extension() -> Extension {
     ops.sync("rendererBoot", boot);
     ops.sync("rendererConsole", console);
     ops.sync("rendererLoaded", loaded);
+    ops.sync("rendererTitle", title);
+    ops.sync("rendererNavigate", navigate);
+    ops.sync("rendererOpen", open);
     ops.async_op("rendererNext", next);
     Extension {
         ops,
@@ -137,6 +147,12 @@ fn console(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> 
 fn loaded(state: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
     let link = link(state)?;
     let web_contents_id = link.boot.web_contents_id;
+    if let Some(title) = &link.boot.title {
+        let _ = link.events.send(UiEvent::TitleChanged {
+            web_contents_id,
+            title: title.clone(),
+        });
+    }
     for event in [
         UiEvent::DomReady { web_contents_id },
         UiEvent::DidFinishLoad { web_contents_id },
@@ -144,6 +160,58 @@ fn loaded(state: &mut OpState, _: Vec<OpValue>) -> Result<OpValue, OpError> {
     ] {
         let _ = link.events.send(event);
     }
+    Ok(OpValue::Undefined)
+}
+
+fn string_arg(args: &[OpValue], i: usize) -> String {
+    match args.get(i) {
+        Some(OpValue::String(s)) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `rendererTitle(title)`: the page set `document.title`.
+fn title(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let title = string_arg(&args, 0);
+    let link = link(state)?;
+    let _ = link.events.send(UiEvent::TitleChanged {
+        web_contents_id: link.boot.web_contents_id,
+        title,
+    });
+    Ok(OpValue::Undefined)
+}
+
+/// `rendererNavigate(url)`: the page started a navigation.
+fn navigate(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let url = string_arg(&args, 0);
+    let link = link(state)?;
+    let request_id = link.next_request;
+    link.next_request += 1;
+    let _ = link.events.send(UiEvent::Navigation {
+        request_id,
+        web_contents_id: link.boot.web_contents_id,
+        url,
+    });
+    Ok(OpValue::Undefined)
+}
+
+/// `rendererOpen(url, frameName, features)`: the page called `window.open`.
+fn open(state: &mut OpState, args: Vec<OpValue>) -> Result<OpValue, OpError> {
+    let (url, frame_name, features) = (
+        string_arg(&args, 0),
+        string_arg(&args, 1),
+        string_arg(&args, 2),
+    );
+    let link = link(state)?;
+    let request_id = link.next_request;
+    link.next_request += 1;
+    let _ = link.events.send(UiEvent::WindowOpen {
+        request_id,
+        web_contents_id: link.boot.web_contents_id,
+        url,
+        frame_name,
+        features,
+    });
     Ok(OpValue::Undefined)
 }
 

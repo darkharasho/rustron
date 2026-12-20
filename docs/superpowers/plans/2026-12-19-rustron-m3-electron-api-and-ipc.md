@@ -254,6 +254,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 4: Run the `window` area** and all earlier areas. Expected: PASS.
 - [ ] **Step 5: Commit.** `feat(electron): BrowserWindow and webContents`.
 
+> **As built.** `win.close()` emits `close` synchronously (as Electron does, found in the reference run) and destroys the window unless prevented; `destroy()` and a prevented-then-repeated `close()` mark the window destroyed at once, send `windowOp destroy`, then emit `closed` (so `getAllWindows()` is already shorter). Getters read `_state`; `_ui` is what the UI last reported and is what events are diffed against, so a setter never swallows the event. `window/last-window-quit.js` (Review Focus 5) and `window/close-prevented.js` (which needs a `window-all-closed` listener, or Electron quits first) were added. The cases trigger page actions from page timers rather than `executeJavaScript` (not in the plan's API list). The fake page gets `document.title` (setter sends `titleChanged`), `location.href` (sends `navigation`) and `window.open` (sends `windowOpen`, returns `null`); navigation and open replies are not awaited. `getOSProcessId()` returns 0 until Task 12. `sandbox: true` warns once and is ignored (D2). `openTestWindow`'s `window.open` allow-path (a new `BrowserWindow`) is implemented but has no test (the fake UI can't load `https:`).
+
 ### Task 7: `protocol`, `session`, `shell`, `dialog`, `nativeImage`, `Notification`, `safeStorage`
 
 **Files:**

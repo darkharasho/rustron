@@ -35,6 +35,7 @@ areas! {
     pump,
     app,
     ipc,
+    window,
     preload,
 }
 

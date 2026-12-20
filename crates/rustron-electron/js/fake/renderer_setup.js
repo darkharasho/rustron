@@ -21,8 +21,40 @@ define('console', pageConsole);
 define('window', globalThis);
 define('self', globalThis);
 define('top', globalThis);
-define('document', { title: boot.title === null ? '' : boot.title });
-define('location', { href: 'about:blank', protocol: 'data:' });
+const documentObject = {};
+let documentTitle = boot.title === null ? '' : boot.title;
+Object.defineProperty(documentObject, 'title', {
+  get: () => documentTitle,
+  set(value) {
+    documentTitle = String(value);
+    ops.rendererTitle(documentTitle);
+  },
+  enumerable: true,
+  configurable: true,
+});
+define('document', documentObject);
+// The fake page stays on its own document: assigning a URL only asks the UI whether it may go.
+const pageLocation = {
+  protocol: 'data:',
+  get href() {
+    return 'data:text/html';
+  },
+  set href(url) {
+    ops.rendererNavigate(new URL(String(url), 'https://invalid.invalid/').href);
+  },
+  assign(url) {
+    this.href = url;
+  },
+  replace(url) {
+    this.href = url;
+  },
+};
+define('location', pageLocation);
+// A fake page never gets a window back.
+define('open', (url = '', name = '', features = '') => {
+  ops.rendererOpen(new URL(String(url), 'https://invalid.invalid/').href, String(name), String(features));
+  return null;
+});
 
 // A page has no Node.
 delete globalThis.process;

@@ -27,6 +27,10 @@ struct Window {
     web_contents_id: u32,
     bounds: Bounds,
     visible: bool,
+    focused: bool,
+    maximized: bool,
+    minimized: bool,
+    full_screen: bool,
 }
 
 impl FakeUi {
@@ -70,6 +74,10 @@ fn run(handle: UiHandle) {
                         height: number("height", 600),
                     },
                     visible: options.get("show").and_then(Value::as_bool) != Some(false),
+                    focused: false,
+                    maximized: false,
+                    minimized: false,
+                    full_screen: false,
                 };
                 let state = state_of(id, &window);
                 windows.insert(id, window);
@@ -131,16 +139,61 @@ fn run(handle: UiHandle) {
                 }
                 Vec::new()
             }
-            UiCommand::WindowOp { id, op } => match (windows.get_mut(&id), op) {
-                (Some(window), WindowOp::Show) => {
-                    window.visible = true;
+            UiCommand::WindowOp {
+                id,
+                op: WindowOp::Destroy | WindowOp::Close,
+            } => {
+                if let Some(window) = windows.remove(&id) {
+                    if let Some(c) = contents.remove(&window.web_contents_id) {
+                        if let Some(page) = c.renderer {
+                            finish(page);
+                        }
+                    }
+                }
+                vec![UiEvent::Closed { id }]
+            }
+            UiCommand::WindowOp { id, op } => match windows.get_mut(&id) {
+                Some(window) => {
+                    match op {
+                        WindowOp::Show => {
+                            window.visible = true;
+                            window.focused = true;
+                        }
+                        WindowOp::Hide => {
+                            window.visible = false;
+                            window.focused = false;
+                        }
+                        WindowOp::Focus => window.focused = true,
+                        WindowOp::Blur => window.focused = false,
+                        WindowOp::Minimize => window.minimized = true,
+                        WindowOp::Maximize => window.maximized = true,
+                        WindowOp::Unmaximize => window.maximized = false,
+                        WindowOp::Restore => {
+                            if window.minimized {
+                                window.minimized = false;
+                            } else {
+                                window.maximized = false;
+                            }
+                        }
+                        WindowOp::Close | WindowOp::Destroy => {}
+                    }
                     vec![state_of(id, window)]
                 }
-                (Some(window), WindowOp::Hide) => {
-                    window.visible = false;
+                None => Vec::new(),
+            },
+            UiCommand::SetFullScreen { id, on } => match windows.get_mut(&id) {
+                Some(window) => {
+                    window.full_screen = on;
                     vec![state_of(id, window)]
                 }
-                _ => Vec::new(),
+                None => Vec::new(),
+            },
+            UiCommand::SetBounds { id, bounds } => match windows.get_mut(&id) {
+                Some(window) => {
+                    window.bounds = bounds;
+                    vec![state_of(id, window)]
+                }
+                None => Vec::new(),
             },
             UiCommand::Quit { .. } => break,
             _ => Vec::new(),
@@ -253,14 +306,13 @@ fn title_of(html: &str) -> Option<String> {
 }
 
 fn state_of(id: u32, window: &Window) -> UiEvent {
-    let _ = window.web_contents_id;
     UiEvent::WindowState {
         id,
         bounds: window.bounds,
-        maximized: false,
-        minimized: false,
-        full_screen: false,
-        focused: false,
+        maximized: window.maximized,
+        minimized: window.minimized,
+        full_screen: window.full_screen,
+        focused: window.focused,
         visible: window.visible,
     }
 }
