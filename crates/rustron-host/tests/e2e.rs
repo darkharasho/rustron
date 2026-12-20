@@ -127,4 +127,16 @@ cases! {
     window_statics => "window/statics",
     window_title => "window/title",
     csp_self => "csp/self",
+    // Task 10: IPC, preload, custom protocols.
+    ipc_invoke => "ipc/invoke",
+    ipc_invoke_errors => "ipc/invoke-errors",
+    ipc_clone_errors => "ipc/clone-errors",
+    ipc_send_order => "ipc/send-order",
+    ipc_send_on_did_finish_load => "ipc/send-on-did-finish-load",
+    ipc_sender_frame => "ipc/sender-frame",
+    ipc_forged => "ipc/forged",
+    preload_expose => "preload/expose",
+    preload_runs_first => "preload/runs-first",
+    preload_require_sandbox => "preload/require-sandbox",
+    protocol_handle => "protocol/handle",
 }
