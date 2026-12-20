@@ -9,6 +9,9 @@
 //! - `// rustron-only: <reason>` the case has no Electron reference output (its `.out` is written
 //!   by hand); `tools/electron-ref` skips it.
 //!
+//! - `// host-only: <reason>` the case needs the real host (a page, a CSS rewrite); this suite
+//!   skips it and `crates/rustron-host/tests/e2e.rs` runs it.
+//!
 //! Files starting with `_` and the `.preload.js`/`.page.js` siblings are not cases. The `.out`
 //! files are Electron 44.8.0's stdout (`tools/electron-ref`). One `#[test]` per area:
 //! `cargo test -p rustron-electron --test electron_suite <area>`.
@@ -152,7 +155,11 @@ fn run(file: &Path, headers: &Headers) -> Option<Run> {
 fn run_area(area: &str) {
     let mut failures = Vec::new();
     for file in area_files(area) {
-        let headers = parse_headers(&std::fs::read_to_string(&file).unwrap());
+        let source = std::fs::read_to_string(&file).unwrap();
+        if source.lines().any(|l| l.trim().starts_with("// host-only:")) {
+            continue;
+        }
+        let headers = parse_headers(&source);
         let out_file = file.with_extension("out");
         let expected = std::fs::read_to_string(&out_file)
             .unwrap_or_else(|e| panic!("reading {}: {e}", out_file.display()))

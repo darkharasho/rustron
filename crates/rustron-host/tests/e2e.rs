@@ -18,12 +18,13 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 struct Headers {
     exit: i32,
     app_dir: Option<String>,
+    host_args: Vec<String>,
     env: Vec<(String, String)>,
     stderr_contains: Vec<String>,
 }
 
 fn parse_headers(source: &str) -> Headers {
-    let mut h = Headers { exit: 0, app_dir: None, env: Vec::new(), stderr_contains: Vec::new() };
+    let mut h = Headers { exit: 0, app_dir: None, host_args: Vec::new(), env: Vec::new(), stderr_contains: Vec::new() };
     for line in source.lines() {
         let Some(comment) = line.trim().strip_prefix("//") else { break };
         let comment = comment.trim();
@@ -31,6 +32,13 @@ fn parse_headers(source: &str) -> Headers {
             h.exit = v.trim().parse().unwrap();
         } else if let Some(v) = comment.strip_prefix("app-dir:") {
             h.app_dir = Some(v.trim().to_owned());
+        } else if let Some(v) = comment.strip_prefix("host-args:") {
+            // `--flag value` pairs; a value may hold JSON, so split on the first space only.
+            let v = v.trim();
+            match v.split_once(' ') {
+                Some((flag, value)) => h.host_args.extend([flag.to_owned(), value.to_owned()]),
+                None => h.host_args.push(v.to_owned()),
+            }
         } else if let Some(v) = comment.strip_prefix("env:") {
             let (k, v) = v.trim().split_once('=').unwrap();
             h.env.push((k.to_owned(), v.to_owned()));
@@ -50,7 +58,11 @@ fn run_case(name: &str) {
     let file = cases_dir().join(format!("{name}.js")).canonicalize().unwrap();
     let source = std::fs::read_to_string(&file).unwrap();
     let headers = parse_headers(&source);
-    let expected = std::fs::read_to_string(file.with_extension("out")).unwrap().replace("\r\n", "\n");
+    // `<name>.rustron.out` replaces `<name>.out` where the host knowingly differs from Electron
+    // (each such file is a documented gap in the plan).
+    let own = file.with_extension("rustron.out");
+    let expected_file = if own.exists() { own } else { file.with_extension("out") };
+    let expected = std::fs::read_to_string(expected_file).unwrap().replace("\r\n", "\n");
 
     let temp = tempfile::tempdir().unwrap();
     let app_dir = match &headers.app_dir {
@@ -62,7 +74,7 @@ fn run_case(name: &str) {
         }
     };
     let mut cmd = Command::new(HOST);
-    cmd.arg("--headless").arg(&app_dir);
+    cmd.arg("--headless").args(&headers.host_args).arg(&app_dir);
     cmd.current_dir(file.parent().unwrap())
         .envs(headers.env.iter().map(|(k, v)| (k, v)))
         // One user-data directory per run, so cases don't see each other's state.
@@ -127,6 +139,12 @@ cases! {
     window_statics => "window/statics",
     window_title => "window/title",
     csp_self => "csp/self",
+    // Task 11: navigation, windows, dialogs, input.
+    window_open_handler => "window/open-handler",
+    window_will_navigate => "window/will-navigate",
+    window_app_region => "window/app-region",
+    dialog_fake => "dialog/fake",
+    input_keys => "input/keys",
     // Task 10: IPC, preload, custom protocols.
     ipc_invoke => "ipc/invoke",
     ipc_invoke_errors => "ipc/invoke-errors",
