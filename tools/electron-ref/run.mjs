@@ -37,7 +37,7 @@ function cases() {
     if (!statSync(dir).isDirectory()) continue;
     for (const file of readdirSync(dir).sort()) {
       if (!file.endsWith('.js') || file.startsWith('_')) continue;
-      if (/\.(preload|page)\.js$/.test(file)) continue;
+      if (/\.(preload|page|child)\.js$/.test(file)) continue;
       found.push(`${area}/${file.slice(0, -3)}`);
     }
   }

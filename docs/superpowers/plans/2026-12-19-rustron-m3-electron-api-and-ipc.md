@@ -303,6 +303,8 @@ docs/results/2026-12-m3-hml.md
 - [ ] **Step 4: Run the area** on Linux; Windows runs it in CI. Expected: PASS.
 - [ ] **Step 5: Commit.** `feat(electron): single-instance lock and protocol client`.
 
+> **As built.** The lock is `src/ops/single_instance.rs` (Tokio: `UnixListener` / `named_pipe`), with JS naming the endpoint (`<userData>/RustronSingleton`, or `\\.\pipe\rustron-<sha256(userData)[:16]>`). `instanceLock` is synchronous (bind, or connect-and-send, with a stale socket file removed and retaken); `instanceAccept` is a weak async op, so the lock alone doesn't hold the process open; `app.exit()` releases it. `second-instance` carries the *second* instance's `argv`, `cwd` and `additionalData` (checked against Electron 44.8.0). Protocol-client registration (`src/ops/deep_link.rs`) uses `reg.exe` (plain `std::process`, `raw_arg` for the quoted value) instead of `windows-sys`, for the reason given under Task 7; elsewhere it returns `false`. A Rustron app is started as `rustron-host <app-dir>`, so the default command line adds the app directory. The Windows halves of both files are not compiled on this machine; CI's windows job checks them. The test runner skips `*.child.js` (second-instance helper) like `.preload.js`/`.page.js`.
+
 ### Task 9: The host launches apps: JS thread, multiprocess Servo, windows
 
 **Files:**

@@ -29,7 +29,7 @@ fn bytes(args: &[OpValue], i: usize) -> &[u8] {
 
 /// Swaps the red and blue bytes of every pixel (RGBA and BGRA are each other's swap).
 fn swap_rb(mut pixels: Vec<u8>) -> Vec<u8> {
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     pixels

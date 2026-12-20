@@ -6,7 +6,8 @@ const pathModule = require('node/path');
 const pump = require('electron/pump');
 const { makeEvent } = require('electron/event');
 
-const info = internal.ops.appInfo();
+const { ops } = internal;
+const info = ops.appInfo();
 
 // Where `getPath` looks first; `setPath` writes here. `userData` and what hangs off it are
 // derived until set.
@@ -103,6 +104,7 @@ class App extends EventEmitter {
 
   // Ends the process at once, without `before-quit` or `will-quit`.
   exit(code = 0) {
+    this.releaseSingleInstanceLock();
     pump.send({ type: 'quit', code });
     process.exit(code);
   }
@@ -159,6 +161,70 @@ class App extends EventEmitter {
 
   getLocale() {
     return info.locale;
+  }
+
+  // The lock: a Unix socket in userData (Linux), a named pipe named from it (Windows). The first
+  // instance listens and gets `second-instance`; a later one tells it and gets `false`.
+  requestSingleInstanceLock(additionalData) {
+    if (this._lockHeld) return true;
+    const userData = getPath('userData');
+    let endpoint = pathModule.join(userData, 'RustronSingleton');
+    if (info.windows) {
+      const hash = require('node/crypto').createHash('sha256').update(userData).digest('hex');
+      endpoint = `\\\\.\\pipe\\rustron-${hash.slice(0, 16)}`;
+    }
+    const payload = JSON.stringify({ argv: process.argv, cwd: process.cwd(), additionalData: additionalData ?? {} });
+    const acquired = ops.instanceLock(endpoint, payload);
+    if (acquired) {
+      this._lockHeld = true;
+      this._watchLock();
+    }
+    return acquired;
+  }
+
+  async _watchLock() {
+    for (;;) {
+      const text = await ops.instanceAccept();
+      if (text === null) return;
+      try {
+        const { argv, cwd, additionalData } = JSON.parse(text);
+        this.emit('second-instance', makeEvent(), argv, cwd, additionalData);
+      } catch (err) {
+        process.nextTick(() => {
+          throw err;
+        });
+      }
+    }
+  }
+
+  hasSingleInstanceLock() {
+    return Boolean(this._lockHeld);
+  }
+
+  releaseSingleInstanceLock() {
+    if (!this._lockHeld) return;
+    this._lockHeld = false;
+    ops.instanceRelease();
+  }
+
+  // Windows registers the scheme for the current user; elsewhere these report false. A Rustron app
+  // is started as `rustron-host <app-dir>`, so the app directory is the default argument.
+  setAsDefaultProtocolClient(scheme, exe, args) {
+    const [command, argText] = this._protocolCommand(exe, args);
+    return ops.deepLinkSet(String(scheme), command, argText);
+  }
+
+  isDefaultProtocolClient(scheme, exe, args) {
+    return ops.deepLinkIsSet(String(scheme), this._protocolCommand(exe, args)[0]);
+  }
+
+  removeAsDefaultProtocolClient(scheme) {
+    return ops.deepLinkRemove(String(scheme));
+  }
+
+  _protocolCommand(exe, args) {
+    const list = Array.isArray(args) ? args : info.isApp ? [info.appDir] : [];
+    return [exe ? String(exe) : info.execPath, list.map((a) => `"${a}"`).join(' ')];
   }
 
   // Windows: the id taskbar grouping and notifications use. Stored; elsewhere nothing happens.

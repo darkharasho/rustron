@@ -43,6 +43,7 @@ areas! {
     image,
     stubs,
     dialog,
+    instance,
     preload,
 }
 
@@ -92,6 +93,7 @@ fn area_files(area: &str) -> Vec<PathBuf> {
                 && !name.starts_with('_')
                 && !name.ends_with(".preload.js")
                 && !name.ends_with(".page.js")
+                && !name.ends_with(".child.js")
         })
         .collect();
     files.sort();

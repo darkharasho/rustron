@@ -43,6 +43,8 @@ pub fn extension() -> Extension {
     ops::ui::register(&mut registry);
     ops::app::register(&mut registry);
     ops::shell::register(&mut registry);
+    ops::single_instance::register(&mut registry);
+    ops::deep_link::register(&mut registry);
     ops::native_image::register(&mut registry);
     Extension {
         ops: registry,
