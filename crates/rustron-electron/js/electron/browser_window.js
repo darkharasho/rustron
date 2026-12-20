@@ -151,8 +151,11 @@ class BrowserWindow extends EventEmitter {
   loadFile(file) {
     this._check();
     const path = require('node/path');
-    const { pathToFileURL } = require('node/url');
-    return this.webContents.loadURL(pathToFileURL(path.resolve(String(file))).href);
+    // A file: URL by hand (node:url pulls in modules the runtime doesn't have).
+    let name = path.resolve(String(file)).split(path.sep).join('/');
+    if (!name.startsWith('/')) name = `/${name}`;
+    const encoded = name.split('/').map((part) => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/');
+    return this.webContents.loadURL(`file://${encoded}`);
   }
 
   // Visibility and focus.

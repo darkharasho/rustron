@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rustron_host::app_protocol::{HOST, SCHEME};
+use rustron_host::launcher;
 use rustron_host::servo_window::{run_window, HostOptions};
 
-const USAGE: &str =
+const LEGACY_USAGE: &str =
     "usage: rustron-host --app-dir <dir> [--url <app://app/...>] [--window-size 1200x780]";
 
 fn parse_size(s: &str) -> Option<(u32, u32)> {
@@ -13,7 +14,8 @@ fn parse_size(s: &str) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-fn parse_args(args: impl Iterator<Item = String>) -> Result<HostOptions, String> {
+/// M1's form, kept for the bench: one window on an `app://` URL, no Electron API.
+fn parse_legacy(args: impl Iterator<Item = String>) -> Result<HostOptions, String> {
     let mut app_dir: Option<PathBuf> = None;
     let mut url = format!("{SCHEME}://{HOST}/index.html");
     let mut window_size = (1200, 780);
@@ -38,15 +40,42 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<HostOptions, String>
 }
 
 fn main() -> ExitCode {
-    let opts = match parse_args(std::env::args().skip(1)) {
-        Ok(o) => o,
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Servo's content processes are re-runs of this binary. This is checked first, before
+    // anything else touches the process.
+    if args.first().map(String::as_str) == Some("--content-process") {
+        let Some(token) = args.get(1).cloned() else { return ExitCode::from(2) };
+        servo::run_content_process(token);
+        return ExitCode::SUCCESS;
+    }
+
+    if args.iter().any(|a| a == "--app-dir") {
+        let opts = match parse_legacy(args.into_iter()) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("rustron-host: {e}\n{LEGACY_USAGE}");
+                return ExitCode::from(2);
+            }
+        };
+        return match run_window(opts) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rustron-host: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let parsed = match launcher::parse_args(args) {
+        Ok(a) => a,
         Err(e) => {
-            eprintln!("rustron-host: {e}\n{USAGE}");
+            eprintln!("rustron-host: {e}\n{}", launcher::USAGE);
             return ExitCode::from(2);
         }
     };
-    match run_window(opts) {
-        Ok(()) => ExitCode::SUCCESS,
+    match launcher::run(parsed) {
+        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
         Err(e) => {
             eprintln!("rustron-host: {e:#}");
             ExitCode::FAILURE

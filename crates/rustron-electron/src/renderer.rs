@@ -19,6 +19,8 @@ pub struct RendererConfig {
     pub preload: Option<(PathBuf, String)>,
     /// `process.platform` in the preload (`linux`, `win32`, `darwin`).
     pub platform: &'static str,
+    /// A frameless window: the runtime turns `drag` regions into window moves (decision D8).
+    pub frameless: bool,
 }
 
 /// The modules the user script bundles, in no particular order (they `require` each other).
@@ -28,6 +30,7 @@ const BUNDLED: &[&str] = &[
     "renderer/ipc_renderer",
     "renderer/context_bridge",
     "renderer/preload_require",
+    "renderer/app_region",
     "renderer/runtime",
 ];
 
@@ -55,6 +58,7 @@ pub fn renderer_user_script(cfg: &RendererConfig) -> String {
         "nonce": cfg.nonce,
         "webContentsId": cfg.web_contents_id,
         "platform": cfg.platform,
+        "frameless": cfg.frameless,
         "arch": arch(),
         "preloadPath": cfg.preload.as_ref().map(|(p, _)| p.to_string_lossy().into_owned()),
         "versions": {

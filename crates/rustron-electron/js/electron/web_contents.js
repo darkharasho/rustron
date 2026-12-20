@@ -230,6 +230,8 @@ pump.on('windowOpen', (e) => {
 pump.on('ipc', (e) => {
   const wc = registry.get(e.webContentsId);
   if (!wc) return;
+  // Plain-text posts of the renderer runtime (the host handles them; the fake UI passes them on).
+  if (e.payload === 'hello' || e.payload === 'drag' || e.payload === 'toggleMaximize') return;
   let message;
   try {
     message = codec.decode(e.payload);

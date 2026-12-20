@@ -271,7 +271,7 @@ impl EventLoopWaker for WinitWaker {
 /// finishes loading (observed with the NVIDIA EGL Wayland driver on KDE). Servo paints only
 /// when a frame is ready, so swapping without vsync is fine. Best effort: failures are ignored.
 #[cfg(target_os = "linux")]
-fn disable_blocking_swap() {
+pub(crate) fn disable_blocking_swap() {
     use std::ffi::c_void;
     type GetCurrentDisplay = unsafe extern "C" fn() -> *mut c_void;
     type SwapInterval = unsafe extern "C" fn(*mut c_void, i32) -> u32;
@@ -295,7 +295,7 @@ fn disable_blocking_swap() {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn disable_blocking_swap() {}
+pub(crate) fn disable_blocking_swap() {}
 
 struct Running {
     // Must outlive the rendering context.

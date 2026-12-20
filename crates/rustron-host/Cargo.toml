@@ -21,7 +21,11 @@ http = "1"
 percent-encoding = "2"
 # Same winit and rustls as servoshell at the pinned Servo rev.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
-servo = { git = "https://github.com/servo/servo", rev = "75d20deef", default-features = false, features = ["bundled", "js_jit"] }
+servo = { git = "https://github.com/servo/servo", rev = "75d20deef", default-features = false, features = ["bundled", "js_jit", "multiprocess", "clipboard"] }
+rfd = "0.15"
+rustron-electron = { path = "../rustron-electron" }
+serde_json = "1"
+rand = "0.8"
 url = "2"
 winit = "0.30.13"
 
@@ -34,3 +38,4 @@ servo = { git = "https://github.com/servo/servo", rev = "75d20deef", default-fea
 
 [dev-dependencies]
 tempfile = "3"
+serde_json = "1"

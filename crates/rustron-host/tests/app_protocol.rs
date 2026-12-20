@@ -132,3 +132,85 @@ fn symlink_escape_forbidden() {
 fn wrong_host_404() {
     assert_eq!(get("app://other/index.html").status, 404);
 }
+
+// ---- Task 9 and 11: rewrites the app protocol applies to what it serves.
+
+const HML_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: hml-art: https:";
+
+#[test]
+fn rewrite_csp_adds_app_after_self_in_meta_only() {
+    use rustron_host::app_protocol::rewrite_csp;
+    let html = format!(
+        "<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{HML_CSP}\"></head>\
+         <body><script>var s = \"'self'\";</script></body></html>"
+    );
+    let out = rewrite_csp(&html);
+    assert!(out.contains(
+        "content=\"default-src 'self' app:; script-src 'self' app:; style-src 'self' app: 'unsafe-inline'; img-src 'self' app: data: hml-art: https:\""
+    ), "{out}");
+    // The page's own text is untouched.
+    assert!(out.contains("<script>var s = \"'self'\";</script>"));
+    assert_eq!(rewrite_csp("<p>'self'</p>"), "<p>'self'</p>");
+}
+
+#[test]
+fn rewrite_csp_handles_attribute_order_and_case() {
+    use rustron_host::app_protocol::rewrite_csp;
+    let html = "<META CONTENT=\"script-src 'self'\" HTTP-EQUIV=\"content-security-policy\">";
+    assert_eq!(
+        rewrite_csp(html),
+        "<META CONTENT=\"script-src 'self' app:\" HTTP-EQUIV=\"content-security-policy\">"
+    );
+}
+
+#[test]
+fn rewrite_app_region_adds_custom_property() {
+    use rustron_host::app_protocol::rewrite_app_region;
+    let css = ".drag{-webkit-app-region:drag;color:red}.nodrag{-webkit-app-region: no-drag}";
+    assert_eq!(
+        rewrite_app_region(css),
+        ".drag{-webkit-app-region:drag;--rustron-app-region:drag;color:red}\
+         .nodrag{-webkit-app-region: no-drag;--rustron-app-region:no-drag}"
+    );
+    // Tailwind arbitrary properties: the declaration sits inside a rule with an escaped selector.
+    let tw = ".\\[-webkit-app-region\\:drag\\]{-webkit-app-region:drag}";
+    assert_eq!(
+        rewrite_app_region(tw),
+        ".\\[-webkit-app-region\\:drag\\]{-webkit-app-region:drag;--rustron-app-region:drag}"
+    );
+    // `app-region` is the unprefixed spelling; a last declaration with no `;` works too.
+    assert_eq!(
+        rewrite_app_region("a{app-region:drag}"),
+        "a{app-region:drag;--rustron-app-region:drag}"
+    );
+    assert_eq!(rewrite_app_region("a{color:red}"), "a{color:red}");
+}
+
+#[test]
+fn rewrite_app_region_in_style_blocks_of_html() {
+    use rustron_host::app_protocol::rewrite_html;
+    let html = "<style>.bar{-webkit-app-region:drag}</style><p style=\"x:y\">hi</p>";
+    assert_eq!(
+        rewrite_html(html),
+        "<style>.bar{-webkit-app-region:drag;--rustron-app-region:drag}</style><p style=\"x:y\">hi</p>"
+    );
+}
+
+#[test]
+fn respond_rewrites_html_and_css() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("index.html"),
+        format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{HML_CSP}\">"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("a.css"), "a{-webkit-app-region:drag}").unwrap();
+    let p = AppProtocol::new(dir.path()).unwrap();
+    let html = p.respond(&Url::parse("app://app/index.html").unwrap());
+    assert!(String::from_utf8(html.body).unwrap().contains("'self' app:"));
+    let css = p.respond(&Url::parse("app://app/a.css").unwrap());
+    assert_eq!(
+        String::from_utf8(css.body).unwrap(),
+        "a{-webkit-app-region:drag;--rustron-app-region:drag}"
+    );
+}

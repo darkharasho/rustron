@@ -104,6 +104,7 @@ fn run(handle: UiHandle) {
                                 web_contents_id,
                                 preload,
                                 platform: platform(),
+                                frameless: false,
                             }),
                             nonce,
                             page_scripts: scripts_of(&html),

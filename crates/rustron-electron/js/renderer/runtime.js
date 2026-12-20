@@ -12,6 +12,7 @@ const { createIpcRenderer } = require('renderer/ipc_renderer');
 const { createContextBridge } = require('renderer/context_bridge');
 const { createPreloadRequire } = require('renderer/preload_require');
 const { Emitter } = require('renderer/emitter');
+const appRegion = require('renderer/app_region');
 
 const { Object, Error } = globalThis;
 
@@ -36,6 +37,10 @@ function start(cfg, preload) {
     enumerable: false,
     configurable: false,
   });
+
+  // Tells the host the runtime exists: sends to the page wait for this. Plain text, not codec.
+  post('hello');
+  if (cfg.frameless) appRegion.install(window, post);
 
   if (!preload) return;
   const process = new Emitter();
